@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Gestor RD Musico · v20261119-0351</title>
+<title>Gestor RD Musico · v20261203-0130</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -806,7 +806,7 @@ const PERMISOS_DISPONIBLES = {
     'Finanzas': ['finanzas:ver', 'finanzas:exportar', 'finanzas:eliminar', 'finanzas:enviar_cobranza', 'finanzas:notificar_facturacion', 'finanzas:carta_cobranza', 'finanzas:registrar_pago', 'finanzas:registrar_nc', 'finanzas:registrar_multa', 'finanzas:revertir_movimiento'],
     'Cobranza': ['cobranza:ver', 'cobranza:gestionar', 'cobranza:documentos', 'cobranza:plantillas', 'cobranza:tasas', 'cobranza:generar_documento', 'cobranza:enviar_correo', 'cobranza:registrar_pago', 'cobranza:registrar_nc', 'cobranza:registrar_multa', 'cobranza:revertir_movimiento'],
     'Facturación': ['facturacion:ver', 'facturacion:notificar', 'facturacion:devolver', 'facturacion:gestionar_pendientes'],
-    'Post Venta': ['postventa:ver', 'postventa:crear', 'postventa:sstt', 'postventa:admin', 'postventa:proveedor', 'postventa:cerrar', 'postventa:eliminar', 'postventa:gestion_rma', 'postventa:control_total'],
+    'Post Venta': ['postventa:ver', 'postventa:crear', 'postventa:sstt', 'postventa:admin', 'postventa:proveedor', 'postventa:cerrar', 'postventa:eliminar', 'postventa:gestion_rma', 'postventa:destinar', 'postventa:gestion_admin', 'postventa:recepcion_bodega', 'postventa:control_total'],
     'Reportes': ['reportes:ver', 'reportes:exportar_excel', 'reportes:ejecutivo', 'reportes:cliente', 'reportes:despachos', 'reportes:antiguedad'],
     'Documentos': ['documentos:ver', 'documentos:generar_pdf']
 };
@@ -818,7 +818,7 @@ const ROLES_DEFAULT = {
     logistica: { nombre: 'Logística', permisos: ['logistica:*', 'pedidos:*', 'packing:*', 'rotulado:*', 'despachos:*', 'cotizador:*', 'documentos:generar_pdf', 'reportes:despachos'] },
     cobranza: { nombre: 'Cobranza', permisos: ['cobranza:*', 'finanzas:ver', 'documentos:generar_pdf'] },
     tesoreria: { nombre: 'Tesorería', permisos: ['finanzas:*', 'cobranza:ver'] },
-    supervisor: { nombre: 'Supervisor', permisos: ['*:ver', 'cobranza:aprobar', 'postventa:ver', 'postventa:cerrar'] },
+    supervisor: { nombre: 'Supervisor', permisos: ['*:ver', 'cobranza:aprobar', 'postventa:ver', 'postventa:cerrar', 'postventa:destinar'] },
     consulta: { nombre: 'Consulta', permisos: ['*:ver'] },
     tecnico: {
         nombre: 'Técnico (SSTT)',
@@ -2061,7 +2061,6 @@ __X.cargarCacheRiesgo = cargarCacheRiesgo;
 })();
 
 
-
 window.__FIN=(window.__FIN||[]);window.__FIN.push("01_base");</script>
 <script>window.__INICIO=(window.__INICIO||[]);window.__INICIO.push("02_nucleo");
 (function(){
@@ -3132,6 +3131,8 @@ const GRUPOS = [
     {
         id: 'postventa', nombre: 'Post Venta', icono: '🛠️',
         opciones: [
+            { nombre: 'Mi bandeja',   icono: '📥', modulo: 'postventa', sub: 'bandeja',    permiso: 'postventa:ver' },
+            { nombre: 'Ingreso a Bodega 5', icono: '📦', modulo: 'postventa', sub: 'ingreso_interno', permiso: 'postventa:crear' },
             { nombre: 'Nuevo Caso',   icono: '➕', modulo: 'postventa', sub: 'nuevo',      permiso: 'postventa:crear' },
             { nombre: 'Casos',        icono: '📋', modulo: 'postventa', sub: 'casos',      permiso: 'postventa:ver' },
             { nombre: 'Serv. Técnico',icono: '🔧', modulo: 'postventa', sub: 'sstt',       permiso: 'postventa:sstt' },
@@ -3595,7 +3596,8 @@ const { nuevoId } = __X;
 const { normalizarRut } = __X;
 const { llamar, servidorDisponible, toast } = __X;
 
-const CASO_CAMPOS_JSON = ['rma', 'evidencias', 'historial'];
+const CASO_CAMPOS_JSON = ['rma', 'evidencias', 'historial', 'destinoBodega5', 'destinosBodega5', 'resolucionCliente', 'gestionesAdmin', 'recepcionB5'];
+const CASO_CAMPOS_OBJETO = ['rma', 'destinoBodega5', 'resolucionCliente', 'recepcionB5'];
 function _serializarCaso(campos){
     const out = Object.assign({}, campos);
     CASO_CAMPOS_JSON.forEach(function(c){ if(out[c] !== undefined) out[c] = JSON.stringify(out[c]); });
@@ -3604,8 +3606,8 @@ function _serializarCaso(campos){
 function _deserializarCaso(fila){
     const out = Object.assign({}, fila);
     CASO_CAMPOS_JSON.forEach(function(c){
-        if(typeof out[c] !== 'string' || !out[c]){ out[c] = c === 'rma' ? {} : []; return; }
-        try { out[c] = JSON.parse(out[c]); } catch(e){ out[c] = c === 'rma' ? {} : []; }
+        if(typeof out[c] !== 'string' || !out[c]){ out[c] = CASO_CAMPOS_OBJETO.indexOf(c) !== -1 ? {} : []; return; }
+        try { out[c] = JSON.parse(out[c]); } catch(e){ out[c] = CASO_CAMPOS_OBJETO.indexOf(c) !== -1 ? {} : []; }
     });
     return out;
 }
@@ -3654,6 +3656,36 @@ const _FLUJO_BASE = {
 };
 const ESTADOS_NUCLEO_PV = ['recepcionado', 'cerrado'];
 const GESTION_POSTVENTA_PV = ['en_stock_rma', 'en_rma'];
+const ACCIONES_DESTINO_B5 = ['cerrar', 'merma', 'proveedor', 'estado'];
+const DESTINOS_B5_DEFECTO = [
+    { id: 'merma', label: 'Merma / baja', icono: '🗑️', accion: 'merma', estados: ['en_stock_rma', 'retornado_proveedor'], activo: true },
+    { id: 'venta_descuento', label: 'Venta con descuento', icono: '🏷️', accion: 'cerrar', estados: ['en_stock_rma', 'retornado_proveedor'], activo: true },
+    { id: 'remate', label: 'Remate', icono: '📉', accion: 'cerrar', estados: ['en_stock_rma', 'retornado_proveedor'], activo: true },
+    { id: 'reingreso_stock', label: 'Reingreso a stock', icono: '📥', accion: 'cerrar', estados: ['en_stock_rma', 'retornado_proveedor'], activo: true },
+    { id: 'otro', label: 'Otra gestión', icono: '📝', accion: 'cerrar', estados: ['en_stock_rma', 'retornado_proveedor'], requiereDetalle: true, activo: true },
+    { id: 'proveedor', label: 'Enviar a proveedor', icono: '🏭', accion: 'proveedor', estados: ['en_stock_rma', 'retornado_proveedor'], activo: true },
+    { id: 'devolucion_cliente', label: 'Devolución al cliente', icono: '↩️', accion: 'estado', estadoDestino: 'entrega_cliente', estados: ['retornado_proveedor'], activo: true },
+    { id: 'envio_tienda', label: 'Envío a tienda', icono: '🏬', accion: 'estado', estadoDestino: 'retornado_tienda', estados: ['retornado_proveedor'], activo: true }
+];
+const RESOLUCIONES_PV_DEFECTO = [
+    { id: 'cambio', label: 'Cambio', icono: '🔄', tipo: 'inmediata', gestiones: ['nc_cliente', 'boleta_nueva'], activo: true },
+    { id: 'devolucion', label: 'Devolución', icono: '💵', tipo: 'inmediata', gestiones: ['nc_cliente', 'devolucion_dinero'], activo: true },
+    { id: 'reparacion', label: 'Reparación', icono: '🛠️', tipo: 'reparacion', gestiones: [], activo: true },
+    { id: 'rechazo', label: 'Rechazar garantía', icono: '⛔', tipo: 'rechazo', gestiones: [], activo: true }
+];
+const GESTIONES_ADMIN_DEFECTO = [
+    { id: 'nc_cliente', label: 'NC al cliente', requiereMonto: false, activo: true },
+    { id: 'boleta_nueva', label: 'Boleta nueva', requiereMonto: false, activo: true },
+    { id: 'devolucion_dinero', label: 'Devolución del dinero', requiereMonto: true, activo: true },
+    { id: 'nc_proveedor', label: 'NC del proveedor', requiereMonto: true, activo: true },
+    { id: 'baja_contable', label: 'Baja contable', requiereMonto: false, activo: true }
+];
+const ORIGENES_INTERNOS_DEFECTO = [
+    { id: 'dano_bodega', label: 'Daño en bodega', icono: '📦', activo: true },
+    { id: 'empaque_danado', label: 'Empaque dañado', icono: '🧰', activo: true },
+    { id: 'envase_abierto', label: 'Devolución con envase abierto', icono: '📭', activo: true }
+];
+const LISTAS_CONFIG_PV = { resoluciones: RESOLUCIONES_PV_DEFECTO, gestiones: GESTIONES_ADMIN_DEFECTO, origenes: ORIGENES_INTERNOS_DEFECTO };
 const AREAS_PV_DEFECTO = [
     { id: 'ingreso', nombre: 'Recepción / Tienda', estado: 'recepcionado', permiso: 'postventa:crear' },
     { id: 'servicio_tecnico', nombre: 'Servicio Técnico', estado: 'en_sstt', permiso: 'postventa:sstt' },
@@ -3662,7 +3694,7 @@ const AREAS_PV_DEFECTO = [
     { id: 'tienda', nombre: 'Tienda · entrega al cliente', estado: 'retornado_tienda', permiso: 'postventa:crear' }
 ];
 const KEY_FLUJO = 'pv_flujo';
-let _flujoCfg = { estados: {}, extras: [], transiciones: {}, areas: null, exigirDiagnostico: true, ingresoAutomatico: true };
+let _flujoCfg = { estados: {}, extras: [], transiciones: {}, areas: null, destinos: null, resoluciones: null, gestiones: null, origenes: null, diasGestionAdmin: 2, exigirDiagnostico: true, ingresoAutomatico: true };
 
 function _copiaFlujo(o) { return JSON.parse(JSON.stringify(o)); }
 
@@ -3673,6 +3705,11 @@ function aplicarFlujoPV(cfg) {
         extras: Array.isArray(c.extras) ? _copiaFlujo(c.extras) : [],
         transiciones: c.transiciones && typeof c.transiciones === 'object' ? _copiaFlujo(c.transiciones) : {},
         areas: Array.isArray(c.areas) && c.areas.length ? _copiaFlujo(c.areas) : null,
+        destinos: Array.isArray(c.destinos) && c.destinos.length ? _copiaFlujo(c.destinos).filter(_destinoB5Valido) : null,
+        resoluciones: _listaCfgValida(c.resoluciones),
+        gestiones: _listaCfgValida(c.gestiones),
+        origenes: _listaCfgValida(c.origenes),
+        diasGestionAdmin: Number(c.diasGestionAdmin) > 0 ? Math.floor(Number(c.diasGestionAdmin)) : 2,
         exigirDiagnostico: c.exigirDiagnostico !== false,
         ingresoAutomatico: c.ingresoAutomatico !== false
     };
@@ -3700,6 +3737,129 @@ function aplicarFlujoPV(cfg) {
         TRANSICIONES_PV[k] = TRANSICIONES_PV[k].filter(function (d) { return ESTADOS_PV[d] && ESTADOS_PV[d].activo !== false; });
     });
     return flujoPV();
+}
+
+function _destinoB5Valido(d) {
+    return !!(d && d.id && d.label && ACCIONES_DESTINO_B5.indexOf(d.accion) !== -1 && (d.accion !== 'estado' || d.estadoDestino));
+}
+
+function destinosBodega5Todos() {
+    const l = _flujoCfg.destinos && _flujoCfg.destinos.length ? _flujoCfg.destinos : DESTINOS_B5_DEFECTO;
+    return l.map(function (d) { return Object.assign({}, d, { estados: (d.estados || []).slice() }); });
+}
+
+function destinosBodega5(estado) {
+    return destinosBodega5Todos().filter(function (d) {
+        if (d.activo === false) return false;
+        if (estado && d.estados.indexOf(estado) === -1) return false;
+        return d.accion !== 'estado' || !!(ESTADOS_PV[d.estadoDestino] && ESTADOS_PV[d.estadoDestino].activo !== false);
+    });
+}
+
+function _listaCfgValida(l) {
+    return Array.isArray(l) && l.length ? _copiaFlujo(l).filter(function (d) { return d && d.id && d.label; }) : null;
+}
+
+function listaConfigPV(clave, soloActivos) {
+    const base = LISTAS_CONFIG_PV[clave] || [];
+    const l = _flujoCfg[clave] && _flujoCfg[clave].length ? _flujoCfg[clave] : base;
+    return l.filter(function (d) { return !soloActivos || d.activo !== false; }).map(function (d) {
+        return Object.assign({}, d, d.gestiones ? { gestiones: d.gestiones.slice() } : {});
+    });
+}
+
+function _sumarDiasHabiles(iso, n) {
+    const f = new Date(iso);
+    let k = Math.max(0, Number(n) || 0);
+    while (k > 0) {
+        f.setDate(f.getDate() + 1);
+        const d = f.getDay();
+        if (d !== 0 && d !== 6) k--;
+    }
+    return f.toISOString();
+}
+
+function _permisoPV(permisos) {
+    const rol = (typeof __X.getRolActual === 'function') ? __X.getRolActual() : null;
+    if (!rol || typeof __X.tienePermisoGranular !== 'function') return true;
+    return permisos.some(function (p) { return __X.tienePermisoGranular(rol, p); });
+}
+
+function puedeGestionAdminPV() {
+    return _permisoPV(['postventa:admin', 'postventa:control_total', 'postventa:gestion_admin']);
+}
+
+function puedeRecepcionB5PV() {
+    return _permisoPV(['postventa:admin', 'postventa:control_total', 'postventa:recepcion_bodega']);
+}
+
+function exigeRecepcionB5(c) {
+    const v = c.requiereRecepcionB5;
+    return (v === true || v === 'true' || v === 'TRUE') && !(c.recepcionB5 && c.recepcionB5.fecha);
+}
+
+function gestionesPendientesPV(c) {
+    return (c.gestionesAdmin || []).filter(function (g) { return g.estado === 'pendiente'; });
+}
+
+async function resolverEnServicioTecnico(id, datos, usuario) {
+    const c = obtenerCaso(id);
+    if (!c) return { ok: false, error: 'Caso no encontrado' };
+    const d = datos || {};
+    const res = listaConfigPV('resoluciones', true).find(function (x) { return x.id === d.resolucion; });
+    if (!res) return { ok: false, error: 'Seleccione la resolución del cliente' };
+    if (res.tipo === 'rechazo') return { ok: false, error: 'El rechazo se registra con su carta de rechazo' };
+    const diag = String(d.diagnostico !== undefined ? d.diagnostico : c.diagnostico || '').trim();
+    if (!diag) return { ok: false, error: 'Registre el diagnóstico técnico antes de resolver' };
+    const r = await cerrarGestionTecnica(id, { resultado: 'rma', diagnostico: diag, clasificacion: d.clasificacion, responsable: d.responsable, detalle: 'Resolución: ' + res.label }, usuario);
+    if (!r.ok) return r;
+    const ahora = new Date().toISOString();
+    const defs = listaConfigPV('gestiones', false);
+    const refs = d.referencias || {};
+    const gestiones = (res.gestiones || []).map(function (gid, i) {
+        const def = defs.find(function (x) { return x.id === gid; }) || { id: gid, label: gid };
+        const ref = refs[gid] || {};
+        const numero = String(ref.numero || '').trim();
+        const hecha = !!numero;
+        return {
+            id: gid + '_' + i, tipo: gid, label: def.label, requiereMonto: !!def.requiereMonto,
+            estado: hecha ? 'realizada' : 'pendiente', numero: numero, monto: hecha ? (Number(ref.monto) || 0) : 0,
+            fechaRealizada: hecha ? ahora : '', creada: ahora, vence: _sumarDiasHabiles(ahora, _flujoCfg.diasGestionAdmin)
+        };
+    });
+    const pendientes = gestiones.filter(function (g) { return g.estado === 'pendiente'; }).length;
+    const cambios = {
+        resolucionCliente: { id: res.id, label: res.label, tipo: res.tipo, fecha: ahora, usuario: usuario || '' },
+        carrilCliente: res.tipo === 'inmediata' ? 'cerrado' : 'abierto',
+        gestionesAdmin: gestiones
+    };
+    const r2 = await actualizarCaso(id, cambios, usuario, 'Resolución del cliente: ' + res.label, pendientes ? pendientes + ' gestión(es) administrativa(s) pendiente(s)' : '');
+    if (!r2.ok) return r2;
+    return r;
+}
+
+async function completarGestionAdmin(id, gid, datos, usuario) {
+    const c = obtenerCaso(id);
+    if (!c) return { ok: false, error: 'Caso no encontrado' };
+    if (!puedeGestionAdminPV()) return { ok: false, error: 'Registrar la gestión administrativa requiere permiso de administración' };
+    const lista = (c.gestionesAdmin || []).map(function (x) { return Object.assign({}, x); });
+    const g = lista.find(function (x) { return x.id === gid; });
+    if (!g) return { ok: false, error: 'Gestión no encontrada' };
+    const d = datos || {};
+    const numero = String(d.numero || '').trim();
+    if (!numero) return { ok: false, error: 'Ingrese el número de documento' };
+    const monto = Number(d.monto) || 0;
+    if (g.requiereMonto && monto <= 0) return { ok: false, error: 'Ingrese el monto' };
+    Object.assign(g, { estado: 'realizada', numero: numero, monto: monto, fechaRealizada: new Date().toISOString(), realizadaPor: usuario || '' });
+    return actualizarCaso(id, { gestionesAdmin: lista }, usuario, 'Gestión administrativa realizada: ' + g.label, 'N° ' + numero + (monto ? ' · $' + monto : ''));
+}
+
+async function confirmarRecepcionB5(id, usuario) {
+    const c = obtenerCaso(id);
+    if (!c) return { ok: false, error: 'Caso no encontrado' };
+    if (c.estado !== 'en_stock_rma') return { ok: false, error: 'El caso no está pendiente de recepción en Bodega 5' };
+    if (!puedeRecepcionB5PV()) return { ok: false, error: 'Confirmar la recepción requiere administrador o usuario de bodega logística' };
+    return actualizarCaso(id, { recepcionB5: { por: usuario || '', fecha: new Date().toISOString() } }, usuario, 'Recepción confirmada en Bodega 5', '');
 }
 
 function flujoPV() {
@@ -3883,11 +4043,12 @@ async function crearCaso(datos, usuario) {
     try { await cargarCasos(); } catch (e) { if (!_casos.length) _casos = await store.lista(KEY); }
     const ahora = new Date().toISOString();
     const numero = await _siguienteNumero();
+    const interno = !!datos.origenInterno;
 
     const caso = {
         id: nuevoId('pv-'),
         numero,
-        estado: ingresoAutomaticoPV() ? 'en_sstt' : 'recepcionado',
+        estado: interno ? 'en_stock_rma' : (ingresoAutomaticoPV() ? 'en_sstt' : 'recepcionado'),
         fechaCreacion: ahora,
         sucursal: datos.sucursal || '',
         responsable: usuario || datos.responsable || '',
@@ -3908,8 +4069,8 @@ async function crearCaso(datos, usuario) {
         sku: datos.sku || '', serie: datos.serie || '',
         proveedor: datos.proveedor || '',
         mesesGarantia: Number(datos.mesesGarantia) || 6,
-        clasificacion: '', respSSTT: '', fechaSSTT: ingresoAutomaticoPV() ? ahora : '', diagnostico: '', fechaDiagnostico: '',
-        asignadoA: '', areaActual: ingresoAutomaticoPV() ? 'servicio_tecnico' : 'ingreso', resultadoSSTT: '', fechaGestionSSTT: '',
+        clasificacion: '', respSSTT: '', fechaSSTT: ingresoAutomaticoPV() && !interno ? ahora : '', diagnostico: '', fechaDiagnostico: '',
+        asignadoA: '', areaActual: interno ? 'gestion_postventa' : (ingresoAutomaticoPV() ? 'servicio_tecnico' : 'ingreso'), resultadoSSTT: '', fechaGestionSSTT: '',
         obsAdmin: '', facturaProveedor: '', fechaResolucion: '',
         rma: {
             proveedorId: '', facturaCompra: '', fechaCompra: '', ordenCompra: '',
@@ -3920,12 +4081,15 @@ async function crearCaso(datos, usuario) {
             responsable: '', observaciones: ''
         },
         evidencias: [],
+        origenInterno: interno ? datos.origenInterno : '', cantidad: Math.max(1, Math.floor(Number(datos.cantidad)) || 1),
+        requiereRecepcionB5: true, recepcionB5: {}, gestionesAdmin: [], resolucionCliente: {}, destinoBodega5: {}, destinosBodega5: [],
+        carrilCliente: interno ? 'no_aplica' : 'abierto',
         motivoRechazo: '', fundamentoLegal: '', correoEnviado: '',
-        historial: [{ fecha: ahora, evento: 'Caso creado', usuario: usuario || 'Sistema', detalle: datos.tipoSolicitud || '' }]
+        historial: [{ fecha: ahora, evento: interno ? 'Ingreso interno a Bodega 5' : 'Caso creado', usuario: usuario || 'Sistema', detalle: interno ? (datos.origenLabel || datos.origenInterno) : (datos.tipoSolicitud || '') }]
     };
 
     if (caso.estado === 'en_sstt') registrarHistorial(caso, 'Recepcionado → En Servicio Técnico (automático)', usuario || 'Sistema', 'Asignado al área de Servicio Técnico');
-    const g = validarGarantia(caso.fechaVenta, caso.mesesGarantia);
+    const g = interno ? { vigente: null, motivo: 'No aplica (ingreso interno)' } : validarGarantia(caso.fechaVenta, caso.mesesGarantia);
     caso.garantiaVigente = g.vigente;
     caso.garantiaDetalle = g.motivo;
 
@@ -3957,7 +4121,7 @@ async function transitarCaso(id, nuevoEstado, usuario, detalle, opciones = {}) {
     }
     if (forzado && opciones.forzar) {
         const rol = (typeof __X.getRolActual === 'function') ? __X.getRolActual() : null;
-        const autorizado = !rol || typeof __X.tienePermisoGranular !== 'function' ||
+        const autorizado = opciones.autorizado === true || !rol || typeof __X.tienePermisoGranular !== 'function' ||
             __X.tienePermisoGranular(rol, 'postventa:admin') || __X.tienePermisoGranular(rol, 'postventa:control_total');
         if (!autorizado) return { ok: false, error: 'No tiene autorización para forzar esta transición' };
         if (!detalle || !String(detalle).trim()) return { ok: false, error: 'Debe indicar un motivo para forzar la transición' };
@@ -4450,6 +4614,8 @@ registrarBuscadorUniversal('postventa', function (q) {
 });
 
 __X.SLA_SSTT_HORAS = SLA_SSTT_HORAS; __X.ESTADOS_PV = ESTADOS_PV; __X.TRANSICIONES_PV = TRANSICIONES_PV; __X.ACCIONES_PV = ACCIONES_PV; __X.TIPOS_SOLICITUD = TIPOS_SOLICITUD; __X.CLASIFICACIONES = CLASIFICACIONES; __X.cargarCasos = cargarCasos; __X.casos = casos; __X.casosTodos = casosTodos; __X.derivarCaso = derivarCaso; __X.cerrarGestionTecnica = cerrarGestionTecnica; __X.trazabilidadCaso = trazabilidadCaso; __X.buscarTrazabilidad = buscarTrazabilidad; __X.ingresoAutomaticoPV = ingresoAutomaticoPV; __X.viajeCaso = viajeCaso; __X.flujoPV = flujoPV; __X.areasPV = areasPV; __X.cargarFlujoPV = cargarFlujoPV; __X.guardarFlujoPV = guardarFlujoPV; __X.restaurarFlujoPV = restaurarFlujoPV; __X.aplicarFlujoPV = aplicarFlujoPV; __X.exigirDiagnosticoPV = exigirDiagnosticoPV; __X.ESTADOS_NUCLEO_PV = ESTADOS_NUCLEO_PV; __X.validarGarantia = validarGarantia; __X.slaCaso = slaCaso; __X.crearCaso = crearCaso; __X.obtenerCaso = obtenerCaso; __X.casosDeCliente = casosDeCliente; __X.transitarCaso = transitarCaso; __X.actualizarCaso = actualizarCaso; __X.registrarHistorial = registrarHistorial; __X.eliminarCaso = eliminarCaso; __X.indicadoresPV = indicadoresPV; __X.validarGarantiaProveedor = validarGarantiaProveedor; __X.registrarCompraRMA = registrarCompraRMA; __X.derivarAProveedor = derivarAProveedor; __X.registrarRetornoProveedor = registrarRetornoProveedor; __X.diasEnProveedor = diasEnProveedor; __X.agregarEvidencia = agregarEvidencia; __X.eliminarEvidencia = eliminarEvidencia; __X.fundamentoLegalRechazo = fundamentoLegalRechazo; __X.resolverRechazo = resolverRechazo;
+__X.destinosBodega5 = destinosBodega5; __X.destinosBodega5Todos = destinosBodega5Todos; __X.DESTINOS_B5_DEFECTO = DESTINOS_B5_DEFECTO; __X.ACCIONES_DESTINO_B5 = ACCIONES_DESTINO_B5;
+__X.LISTAS_CONFIG_PV = LISTAS_CONFIG_PV; __X.listaConfigPV = listaConfigPV; __X.resolverEnServicioTecnico = resolverEnServicioTecnico; __X.completarGestionAdmin = completarGestionAdmin; __X.confirmarRecepcionB5 = confirmarRecepcionB5; __X.exigeRecepcionB5 = exigeRecepcionB5; __X.gestionesPendientesPV = gestionesPendientesPV; __X.puedeGestionAdminPV = puedeGestionAdminPV; __X.puedeRecepcionB5PV = puedeRecepcionB5PV;
 __X.registrarMotorAccion = registrarMotorAccion; __X.accionSiguiente = accionSiguiente; __X.registrarBuscadorUniversal = registrarBuscadorUniversal; __X.buscarUniversal = buscarUniversal;
 })();
 
@@ -4952,7 +5118,6 @@ __X.claseDePuntaje = claseDePuntaje;
 
     __X.ejecutarMigraciones = ejecutarMigraciones;
 })();
-
 window.__FIN=(window.__FIN||[]);window.__FIN.push("02_nucleo");</script>
 
 
@@ -22456,6 +22621,8 @@ const { registrarHistorial } = __X;
 const { patchProducto } = __X;
 
 const SUBVISTAS = [
+    { id: 'bandeja', nombre: '📥 Mi bandeja', permiso: 'postventa:ver' },
+    { id: 'ingreso_interno', nombre: '📦 Ingreso a Bodega 5', permiso: 'postventa:crear' },
     { id: 'dashboard', nombre: 'Panel', permiso: 'postventa:ver' },
     { id: 'casos', nombre: 'Casos', permiso: 'postventa:ver' },
     { id: 'nuevo', nombre: 'Nuevo Caso', permiso: 'postventa:crear' },
@@ -22467,7 +22634,7 @@ const SUBVISTAS = [
     { id: 'gestion_rma', nombre: '📋 Gestión RMA', permiso: 'postventa:gestion_rma' }
 ];
 
-let _sub = 'casos';
+let _sub = 'bandeja';
 let _box = null;
 let _pag = null;
 let _colf = crearEstadoFiltros();
@@ -22514,7 +22681,9 @@ async function renderPostVenta(cont) {
     cont.innerHTML = '<div id="pvSub"></div>';
     var box = cont.querySelector('#pvSub');
 
-    if (_sub === 'dashboard') _panel(box);
+    if (_sub === 'bandeja' && typeof __X.renderBandejaPV === 'function') __X.renderBandejaPV(box);
+    else if (_sub === 'ingreso_interno') _ingresoInterno(box);
+    else if (_sub === 'dashboard') _panel(box);
     else if (_sub === 'nuevo') _formNuevo(box);
     else if (_sub === 'trazabilidad') _trazabilidad(box);
     else if (_sub === 'sstt') _lista(box, 'sstt');
@@ -22586,6 +22755,379 @@ function _estilosPV() {
     st.textContent = '.pv-pie{justify-content:flex-start!important;flex-wrap:nowrap!important;overflow-x:auto;align-items:center;gap:6px;white-space:nowrap}' +
         '.pv-pie>*{flex:0 0 auto}.pv-flotante .modal{z-index:1300}';
     document.head.appendChild(st);
+}
+
+function _puedeDestinar(rol) {
+    return _esAdmin(rol) || rol === 'supervisor' || __X.tienePermisoGranular(rol, 'postventa:destinar') || __X.tienePermisoGranular(rol, 'postventa:control_total');
+}
+
+function _textoAccionDestino(d) {
+    if (d.accion === 'proveedor') return 'Queda esperando el retorno';
+    if (d.accion === 'estado') return 'Pasa a «' + ((ESTADOS_PV[d.estadoDestino] || {}).label || d.estadoDestino) + '»';
+    return 'Cierra el caso';
+}
+
+function _abrirDestinoBodega5(c, rol, cerrarDetalle, refrescar) {
+    if (c.estado === 'en_stock_rma' && __X.exigeRecepcionB5(c)) { toast('Confirma primero la recepción en Bodega 5', 'warn'); return; }
+    var u = getUsuarioActual();
+    var nu = u ? u.nombre : 'Sistema';
+    var lista = __X.destinosBodega5(c.estado);
+    if (!lista.length) { toast('No hay destinos configurados para esta etapa', 'warn'); return; }
+    var opciones = lista.map(function(d) {
+        return '<label style="display:flex;gap:8px;align-items:center;padding:7px 10px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:6px;cursor:pointer;">' +
+            '<input type="radio" name="pvDestB5" value="' + escAttr(d.id) + '"> <span>' + escH(d.icono || '') + ' <b>' + escH(d.label) + '</b></span>' +
+            '<small class="page-subtitle" style="margin-left:auto;">' + escH(_textoAccionDestino(d)) + '</small></label>';
+    }).join('');
+    var m = _flotante('📦 Definir destino · ' + escH(c.numero),
+        '<div class="page-subtitle" style="margin-bottom:10px;">' + escH(c.descripcion || c.sku || '') + (c.serie ? ' · Serie ' + escH(c.serie) : '') + '</div>' +
+        opciones +
+        '<div class="form-group" style="margin-top:10px;"><label>Motivo (obligatorio)</label><textarea id="pvDestMotivo" rows="2" style="width:100%;"></textarea></div>' +
+        '<div class="form-group"><label>Detalle (obligatorio en algunos destinos)</label><input type="text" id="pvDestDetalle" style="width:100%;"></div>' +
+        '<div class="page-subtitle">Autoriza: <b>' + escH(nu) + '</b>. Los destinos que cierran el caso dejan solo el registro; la gestión se realiza fuera de este módulo.</div>',
+        '<button class="btn-outline" data-flx="1">Cancelar</button><button class="btn-primary" id="pvDestOk">Confirmar destino</button>', 560);
+    m.q('#pvDestOk').addEventListener('click', async function() {
+        var chk = m.host.querySelector('input[name="pvDestB5"]:checked');
+        var motivo = String(m.q('#pvDestMotivo').value || '').trim();
+        var detalle = String(m.q('#pvDestDetalle').value || '').trim();
+        if (!chk) { toast('Selecciona un destino', 'warn'); return; }
+        var d = lista.filter(function(x) { return x.id === chk.value; })[0];
+        if (!motivo) { toast('Ingresa el motivo', 'warn'); return; }
+        if (d.requiereDetalle && !detalle) { toast('Indica el detalle de la gestión', 'warn'); return; }
+        if (!_puedeDestinar(rol)) { toast('Definir el destino requiere autorización de administrador, supervisor o permiso asignado', 'warn', 6000); return; }
+        var btn = m.q('#pvDestOk');
+        btn.disabled = true;
+        var reg = { tipo: d.id, etiqueta: d.label, accion: d.accion, motivo: motivo, detalle: detalle, autorizadoPor: nu, fecha: new Date().toISOString() };
+        var hist = (c.destinosBodega5 || []).concat([reg]);
+        var ra = await actualizarCaso(c.id, { destinoBodega5: reg, destinosBodega5: hist }, nu, 'Destino Bodega 5: ' + d.label, motivo + (detalle ? ' · ' + detalle : ''));
+        if (ra && ra.ok === false) { toast(ra.error || 'No se pudo registrar el destino', 'error'); btn.disabled = false; return; }
+        var r;
+        if (d.accion === 'proveedor') {
+            r = await transitarCaso(c.id, 'en_rma', nu, 'Destino Bodega 5: ' + d.label + ' · ' + motivo, { forzar: true, autorizado: true });
+            if (r.ok) { try { await _efectoDestino(obtenerCaso(c.id), 'en_rma', nu); } catch (e1) { toast('Destino registrado, pero falló el efecto: ' + ((e1 && e1.message) || e1), 'warn'); } }
+        } else if (d.accion === 'estado') {
+            r = await transitarCaso(c.id, d.estadoDestino, nu, 'Destino Bodega 5: ' + d.label + ' · ' + motivo, { forzar: true, autorizado: true });
+        } else {
+            if (d.accion === 'merma') { try { await _efectoDestino(obtenerCaso(c.id), 'mermas', nu); } catch (e2) { toast('Falló el descuento de stock: ' + ((e2 && e2.message) || e2), 'warn'); } }
+            r = await transitarCaso(c.id, 'cerrado', nu, 'Cerrado por destino: ' + d.label + ' · ' + motivo, { forzar: true, autorizado: true });
+        }
+        if (!r.ok) { toast(r.error, 'error'); btn.disabled = false; return; }
+        toast(d.accion === 'cerrar' || d.accion === 'merma' ? 'Destino registrado y caso cerrado' : 'Destino registrado: ' + _textoAccionDestino(d), 'success');
+        m.cerrar();
+        cerrarDetalle();
+        refrescar();
+    });
+}
+
+function _botonesBodega5(c) {
+    if (c.estado === 'en_stock_rma' && __X.exigeRecepcionB5(c)) {
+        return __X.puedeRecepcionB5PV()
+            ? '<button class="btn-success btn-sm" id="pvRecepB5">✅ Confirmar recepción en Bodega 5</button>'
+            : '<span class="page-subtitle">Pendiente de confirmar la recepción en Bodega 5</span>';
+    }
+    if (c.estado === 'en_stock_rma' || c.estado === 'retornado_proveedor') return '<button class="btn-primary btn-sm" id="pvDestinoB5">📦 Definir destino (Bodega 5)</button>';
+    return '';
+}
+
+function _panelGestionAdmin(c) {
+    var lista = c.gestionesAdmin || [];
+    if (!lista.length) return '';
+    var puede = __X.puedeGestionAdminPV();
+    return '<h2 style="margin-top:14px;">Gestión administrativa</h2>' +
+        (c.resolucionCliente && c.resolucionCliente.label ? '<div class="page-subtitle" style="margin-bottom:6px;">Resolución del cliente: <b>' + escH(c.resolucionCliente.label) + '</b></div>' : '') +
+        '<div class="table-wrap"><table><thead><tr><th>Gestión</th><th>Estado</th><th>Documento</th><th>Vence</th><th></th></tr></thead><tbody>' +
+        lista.map(function(g) {
+            var pend = g.estado === 'pendiente';
+            var vencida = pend && g.vence && new Date(g.vence).getTime() < Date.now();
+            return '<tr><td>' + escH(g.label) + '</td>' +
+                '<td><span class="badge ' + (pend ? (vencida ? 'badge-red' : 'badge-amber') : 'badge-green') + '">' + (pend ? 'Pendiente' : 'Realizada') + '</span></td>' +
+                '<td>' + (pend ? '—' : escH(g.numero) + (g.monto ? ' · $' + escH(String(g.monto)) : '')) + '</td>' +
+                '<td>' + (pend ? escH(String(g.vence || '').slice(0, 10)) : escH(String(g.fechaRealizada || '').slice(0, 10))) + '</td>' +
+                '<td>' + (pend && puede ? '<button class="btn-primary btn-sm" data-ga="' + escAttr(g.id) + '">Registrar</button>' : '') + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+}
+
+function _modalGestionAdmin(casoId, gid, cerrarDetalle, refrescar) {
+    var c = obtenerCaso(casoId);
+    var g = c && (c.gestionesAdmin || []).filter(function(x) { return x.id === gid; })[0];
+    if (!g) return;
+    var u = getUsuarioActual();
+    var nu = u ? u.nombre : 'Sistema';
+    var m = _flotante('🧾 ' + escH(g.label) + ' · ' + escH(c.numero),
+        '<div class="form-group"><label>N° de documento</label><input type="text" id="gaNum" style="width:100%;"></div>' +
+        (g.requiereMonto ? '<div class="form-group"><label>Monto</label><input type="number" id="gaMonto" min="0" style="width:100%;"></div>' : '') +
+        '<div id="gaErr" style="color:#b91c1c;font-size:12px;"></div>',
+        '<button class="btn-outline" data-flx="1">Cancelar</button><button class="btn-primary" id="gaOk">Registrar</button>', 420);
+    m.q('#gaOk').addEventListener('click', async function() {
+        var r = await __X.completarGestionAdmin(casoId, gid, { numero: m.q('#gaNum').value, monto: m.q('#gaMonto') ? m.q('#gaMonto').value : 0 }, nu);
+        if (!r.ok) { m.q('#gaErr').textContent = r.error || 'No se pudo registrar'; return; }
+        toast('Gestión administrativa registrada', 'success');
+        m.cerrar();
+        cerrarDetalle();
+        refrescar();
+    });
+}
+
+function _modalResolucion(c, q, hostDetalle, cerrarDetalle, refrescar) {
+    var u = getUsuarioActual();
+    var nu = u ? u.nombre : 'Sistema';
+    var lista = __X.listaConfigPV('resoluciones', true);
+    var defs = __X.listaConfigPV('gestiones', false);
+    var textoTipo = { inmediata: 'Cierra el caso del cliente', reparacion: 'Sigue a Bodega 5 y proveedor', rechazo: 'Carta de rechazo' };
+    var opciones = lista.map(function(r) {
+        return '<label style="display:flex;gap:8px;align-items:center;padding:7px 10px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:6px;cursor:pointer;">' +
+            '<input type="radio" name="pvRes" value="' + escAttr(r.id) + '"> <span>' + escH(r.icono || '') + ' <b>' + escH(r.label) + '</b></span>' +
+            '<small class="page-subtitle" style="margin-left:auto;">' + escH(textoTipo[r.tipo] || '') + '</small></label>';
+    }).join('');
+    var m = _flotante('⚖️ Resolución · ' + escH(c.numero),
+        '<div class="page-subtitle" style="margin-bottom:8px;">¿Qué elige el cliente?</div>' + opciones +
+        '<div id="pvResRefs" style="margin-top:8px;"></div><div id="pvResErr" style="color:#b91c1c;font-size:12px;margin-top:6px;"></div>',
+        '<button class="btn-outline" data-flx="1">Cancelar</button><button class="btn-primary" id="pvResOk">Confirmar resolución</button>', 560);
+    var actual = function() {
+        var chk = m.host.querySelector('input[name="pvRes"]:checked');
+        return chk ? lista.filter(function(x) { return x.id === chk.value; })[0] : null;
+    };
+    m.host.querySelectorAll('input[name="pvRes"]').forEach(function(rd) {
+        rd.addEventListener('change', function() {
+            var r = actual();
+            var cont = m.q('#pvResRefs');
+            if (!r || r.tipo !== 'inmediata' || !(r.gestiones || []).length) { cont.innerHTML = ''; return; }
+            cont.innerHTML = '<div class="page-subtitle" style="margin-bottom:6px;">Referencias administrativas (optativas): si quedan vacías, se registran como gestión pendiente.</div>' +
+                r.gestiones.map(function(gid) {
+                    var d = defs.filter(function(x) { return x.id === gid; })[0] || { id: gid, label: gid };
+                    return '<div class="form-grid"><div><label>' + escH(d.label) + ' · N°</label><input type="text" data-ref-num="' + escAttr(gid) + '"></div>' +
+                        (d.requiereMonto ? '<div><label>Monto</label><input type="number" min="0" data-ref-monto="' + escAttr(gid) + '"></div>' : '') + '</div>';
+                }).join('');
+        });
+    });
+    m.q('#pvResOk').addEventListener('click', async function() {
+        var r = actual();
+        var err = m.q('#pvResErr');
+        if (!r) { err.textContent = 'Selecciona la resolución'; return; }
+        if (r.tipo === 'rechazo') { m.cerrar(); _modalRechazo(c, hostDetalle, nu, refrescar); return; }
+        var refs = {};
+        m.host.querySelectorAll('[data-ref-num]').forEach(function(e) {
+            var gid = e.getAttribute('data-ref-num');
+            var mo = m.host.querySelector('[data-ref-monto="' + gid + '"]');
+            refs[gid] = { numero: e.value, monto: mo ? mo.value : 0 };
+        });
+        var btn = m.q('#pvResOk');
+        btn.disabled = true;
+        var res = await __X.resolverEnServicioTecnico(c.id, {
+            resolucion: r.id,
+            diagnostico: q('#pvDiag') ? q('#pvDiag').value : undefined,
+            clasificacion: q('#pvClasif') ? q('#pvClasif').value : '',
+            responsable: q('#pvResp') ? q('#pvResp').value : '',
+            referencias: refs
+        }, nu);
+        if (!res || !res.ok) { err.textContent = (res && res.error) || 'No se pudo registrar la resolución'; btn.disabled = false; return; }
+        try { await _efectoDestino(obtenerCaso(c.id), res.destino, nu); } catch (e5) { toast('Resolución registrada, pero falló el efecto: ' + ((e5 && e5.message) || e5), 'warn'); }
+        toast('Resolución registrada: ' + r.label, 'success');
+        m.cerrar();
+        cerrarDetalle();
+        refrescar();
+    });
+}
+
+function _ingresoInterno(box) {
+    var u = getUsuarioActual();
+    var nu = u ? u.nombre : 'Sistema';
+    var origenes = __X.listaConfigPV('origenes', true);
+    box.innerHTML =
+        '<div class="page-title"><div><h1>📦 Ingreso a Bodega 5</h1><div class="page-subtitle">Productos dañados sin reclamo de cliente: daño de manejo, empaque dañado o devolución con envase abierto</div></div></div>' +
+        '<div class="section"><div class="form-grid">' +
+            '<div><label>Origen</label><select id="iiOrigen">' + origenes.map(function(o) { return '<option value="' + escAttr(o.id) + '">' + escH((o.icono || '') + ' ' + o.label) + '</option>'; }).join('') + '</select></div>' +
+            '<div id="iiSkuCont"></div>' +
+            '<div><label>Descripción</label><input type="text" id="iiDesc"></div>' +
+            '<div><label>Cantidad</label><input type="number" id="iiCant" min="1" value="1"></div>' +
+            '<div><label>Serie (opcional)</label><input type="text" id="iiSerie"></div>' +
+        '</div>' +
+        '<div style="margin-top:8px;"><label>Descripción del daño</label><textarea id="iiDano" rows="3"></textarea></div>' +
+        '<div id="iiErr" style="color:#b91c1c;font-size:12px;margin-top:6px;"></div>' +
+        '<div class="toolbar" style="margin-top:10px;"><button class="btn-success" id="iiOk">Registrar ingreso</button></div></div>';
+    var selProd = __X.montarSelectorConRespaldo(montarSelectorProducto, box.querySelector('#iiSkuCont'), {
+        id: 'iiSku', label: 'SKU / Producto', valor: '',
+        alCambiar: function(p) {
+            if (!p) return;
+            var d = box.querySelector('#iiDesc');
+            if (d && !d.value) d.value = p.descripcion || '';
+        }
+    }, { getterName: 'getCodigo', nombre: 'montarSelectorProducto (Ingreso interno)' });
+    box.querySelector('#iiOk').addEventListener('click', async function() {
+        var err = box.querySelector('#iiErr');
+        var sku = selProd ? selProd.getCodigo() : '';
+        var desc = box.querySelector('#iiDesc').value.trim();
+        var dano = box.querySelector('#iiDano').value.trim();
+        var cant = Math.floor(Number(box.querySelector('#iiCant').value));
+        if (!sku && !desc) { err.textContent = 'Indica el producto'; return; }
+        if (!(cant >= 1)) { err.textContent = 'La cantidad debe ser al menos 1'; return; }
+        if (!dano) { err.textContent = 'Describe el daño'; return; }
+        var sel = box.querySelector('#iiOrigen');
+        var origen = origenes.filter(function(o) { return o.id === sel.value; })[0];
+        var btn = box.querySelector('#iiOk');
+        btn.disabled = true;
+        var caso = await __X.crearCaso({
+            origenInterno: origen.id, origenLabel: origen.label, tipoSolicitud: 'Ingreso interno',
+            sku: sku, descripcion: desc, cantidad: cant, serie: box.querySelector('#iiSerie').value.trim(),
+            motivoCliente: dano, estadoFisico: dano
+        }, nu);
+        try { await _efectoDestino(caso, 'en_stock_rma', nu); } catch (e6) { toast('Ingreso registrado, pero falló el alta en Stock Post Venta: ' + ((e6 && e6.message) || e6), 'warn'); }
+        toast('Ingreso registrado: ' + caso.numero, 'success');
+        _ingresoInterno(box);
+    });
+}
+
+function _editorListaConfig(host, clave, titulo, opciones) {
+    var cfg = JSON.parse(JSON.stringify(__X.flujoPV().cfg));
+    var lista = __X.listaConfigPV(clave, false);
+    var base = (__X.LISTAS_CONFIG_PV[clave] || []).map(function(d) { return d.id; });
+    var pintar = function() {
+        host.innerHTML = __X.fichaOperativa({
+            idCerrar: 'lsX',
+            titulo: titulo,
+            cuerpo:
+                '<div class="table-wrap"><table><thead><tr><th></th><th>Nombre</th>' + (opciones.monto ? '<th>Exige monto</th>' : '') + '<th>Activo</th><th></th></tr></thead><tbody>' +
+                lista.map(function(d, i) {
+                    return '<tr><td><input class="lsIco" data-i="' + i + '" value="' + escAttr(d.icono || '') + '" style="width:44px;text-align:center;"></td>' +
+                        '<td><input class="lsLab" data-i="' + i + '" value="' + escAttr(d.label) + '"></td>' +
+                        (opciones.monto ? '<td style="text-align:center;"><input type="checkbox" class="lsMon" data-i="' + i + '"' + (d.requiereMonto ? ' checked' : '') + '></td>' : '') +
+                        '<td style="text-align:center;"><input type="checkbox" class="lsAct" data-i="' + i + '"' + (d.activo === false ? '' : ' checked') + '></td>' +
+                        '<td style="white-space:nowrap;"><button class="btn-icon lsUp" data-i="' + i + '">↑</button><button class="btn-icon lsDn" data-i="' + i + '">↓</button>' +
+                        (base.indexOf(d.id) === -1 ? '<button class="btn-icon lsDel" data-i="' + i + '" style="color:#b91c1c;">✕</button>' : '') + '</td></tr>';
+                }).join('') + '</tbody></table></div>' +
+                (opciones.agregar ? '<div class="toolbar"><input id="lsNuevo" placeholder="Nueva opción…" style="max-width:240px;"><button class="btn-success btn-sm" id="lsAdd">➕ Agregar</button></div>' : ''),
+            pie: '<button class="btn-success btn-sm" id="lsGuardar">Guardar</button><button class="btn-outline btn-sm" id="lsReset">Restaurar de fábrica</button><button class="btn-outline btn-sm" id="lsCancelar">Cancelar</button>'
+        });
+        var leer = function() {
+            host.querySelectorAll('.lsIco').forEach(function(e) { lista[+e.dataset.i].icono = e.value.trim(); });
+            host.querySelectorAll('.lsLab').forEach(function(e) { lista[+e.dataset.i].label = e.value.trim(); });
+            host.querySelectorAll('.lsMon').forEach(function(e) { lista[+e.dataset.i].requiereMonto = e.checked; });
+            host.querySelectorAll('.lsAct').forEach(function(e) { lista[+e.dataset.i].activo = e.checked; });
+        };
+        var mover = function(i, delta) {
+            leer();
+            var j = i + delta;
+            if (j < 0 || j >= lista.length) return;
+            var t = lista[i]; lista[i] = lista[j]; lista[j] = t;
+            pintar();
+        };
+        host.querySelector('#lsX').addEventListener('click', function() { host.innerHTML = ''; });
+        host.querySelector('#lsCancelar').addEventListener('click', function() { host.innerHTML = ''; });
+        host.querySelectorAll('.lsUp').forEach(function(b) { b.addEventListener('click', function() { mover(+b.dataset.i, -1); }); });
+        host.querySelectorAll('.lsDn').forEach(function(b) { b.addEventListener('click', function() { mover(+b.dataset.i, 1); }); });
+        host.querySelectorAll('.lsDel').forEach(function(b) { b.addEventListener('click', function() { leer(); lista.splice(+b.dataset.i, 1); pintar(); }); });
+        var add = host.querySelector('#lsAdd');
+        if (add) add.addEventListener('click', function() {
+            leer();
+            var n = host.querySelector('#lsNuevo').value.trim();
+            if (!n) return;
+            var id = 'x_' + n.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+            if (lista.some(function(d) { return d.id === id; })) { toast('Ya existe una opción con ese nombre', 'error'); return; }
+            lista.push({ id: id, label: n, icono: '📌', activo: true, requiereMonto: false });
+            pintar();
+        });
+        host.querySelector('#lsReset').addEventListener('click', async function() {
+            if (!confirm('¿Restaurar las opciones originales?')) return;
+            cfg[clave] = null;
+            await __X.guardarFlujoPV(cfg);
+            toast('Opciones restauradas', 'success');
+            host.innerHTML = '';
+        });
+        host.querySelector('#lsGuardar').addEventListener('click', async function() {
+            leer();
+            if (lista.some(function(d) { return !d.label; })) { toast('Todas las opciones necesitan nombre', 'error'); return; }
+            if (!lista.some(function(d) { return d.activo !== false; })) { toast('Debe quedar al menos una opción activa', 'error'); return; }
+            cfg[clave] = lista;
+            var r = await __X.guardarFlujoPV(cfg);
+            if (r && r.ok === false) toast('Guardado localmente; la nube respondió: ' + (r.error || ''), 'warn');
+            else toast('Opciones guardadas', 'success');
+            host.innerHTML = '';
+        });
+    };
+    pintar();
+}
+
+function _editorDestinos(host) {
+    var cfg = JSON.parse(JSON.stringify(__X.flujoPV().cfg));
+    var lista = __X.destinosBodega5Todos();
+    var acciones = [['cerrar', 'Cierra el caso'], ['merma', 'Merma y cierra'], ['proveedor', 'Envía a proveedor'], ['estado', 'Pasa a otra etapa']];
+    var aplica = [['en_stock_rma', 'Stock RMA'], ['retornado_proveedor', 'Retorno proveedor']];
+    var etapas = Object.keys(ESTADOS_PV).filter(function(k) { return ESTADOS_PV[k].activo !== false && k !== 'cerrado'; });
+    var pintar = function() {
+        host.innerHTML = __X.fichaOperativa({
+            idCerrar: 'dsX',
+            titulo: '📦 Destinos de Bodega 5',
+            cuerpo:
+                '<div class="page-subtitle" style="margin-bottom:8px;">Opciones que se ofrecen al definir el destino de un producto en Bodega 5 y al retornar del proveedor.</div>' +
+                '<div class="table-wrap"><table><thead><tr><th></th><th>Nombre</th><th>Acción</th><th>Etapa destino</th><th>Aplica en</th><th>Exige detalle</th><th>Activo</th><th></th></tr></thead><tbody>' +
+                lista.map(function(d, i) {
+                    return '<tr><td><input class="dsIco" data-i="' + i + '" value="' + escAttr(d.icono || '') + '" style="width:44px;text-align:center;"></td>' +
+                        '<td><input class="dsLab" data-i="' + i + '" value="' + escAttr(d.label) + '"></td>' +
+                        '<td><select class="dsAcc" data-i="' + i + '">' + acciones.map(function(a) { return '<option value="' + a[0] + '"' + (d.accion === a[0] ? ' selected' : '') + '>' + a[1] + '</option>'; }).join('') + '</select></td>' +
+                        '<td><select class="dsEst" data-i="' + i + '"' + (d.accion === 'estado' ? '' : ' disabled') + '><option value="">—</option>' + etapas.map(function(k) { return '<option value="' + escAttr(k) + '"' + (d.estadoDestino === k ? ' selected' : '') + '>' + escH(ESTADOS_PV[k].label) + '</option>'; }).join('') + '</select></td>' +
+                        '<td style="font-size:11px;">' + aplica.map(function(a) { return '<label style="display:inline-flex;gap:3px;margin-right:8px;white-space:nowrap;"><input type="checkbox" class="dsAp" data-i="' + i + '" value="' + a[0] + '"' + (d.estados.indexOf(a[0]) !== -1 ? ' checked' : '') + '> ' + a[1] + '</label>'; }).join('') + '</td>' +
+                        '<td style="text-align:center;"><input type="checkbox" class="dsDet" data-i="' + i + '"' + (d.requiereDetalle ? ' checked' : '') + '></td>' +
+                        '<td style="text-align:center;"><input type="checkbox" class="dsAct" data-i="' + i + '"' + (d.activo === false ? '' : ' checked') + '></td>' +
+                        '<td style="white-space:nowrap;"><button class="btn-icon dsUp" data-i="' + i + '">↑</button><button class="btn-icon dsDn" data-i="' + i + '">↓</button><button class="btn-icon dsDel" data-i="' + i + '" style="color:#b91c1c;">✕</button></td></tr>';
+                }).join('') + '</tbody></table></div>' +
+                '<div class="toolbar"><input id="dsNuevo" placeholder="Nuevo destino…" style="max-width:240px;"><button class="btn-success btn-sm" id="dsAdd">➕ Agregar destino</button></div>',
+            pie: '<button class="btn-success btn-sm" id="dsGuardar">Guardar destinos</button><button class="btn-outline btn-sm" id="dsReset">Restaurar de fábrica</button><button class="btn-outline btn-sm" id="dsCancelar">Cancelar</button>'
+        });
+        var leer = function() {
+            host.querySelectorAll('.dsIco').forEach(function(e) { lista[+e.dataset.i].icono = e.value.trim(); });
+            host.querySelectorAll('.dsLab').forEach(function(e) { lista[+e.dataset.i].label = e.value.trim(); });
+            host.querySelectorAll('.dsAcc').forEach(function(e) { lista[+e.dataset.i].accion = e.value; });
+            host.querySelectorAll('.dsEst').forEach(function(e) { lista[+e.dataset.i].estadoDestino = e.value; });
+            lista.forEach(function(d) { d.estados = []; });
+            host.querySelectorAll('.dsAp').forEach(function(e) { if (e.checked) lista[+e.dataset.i].estados.push(e.value); });
+            host.querySelectorAll('.dsDet').forEach(function(e) { lista[+e.dataset.i].requiereDetalle = e.checked; });
+            host.querySelectorAll('.dsAct').forEach(function(e) { lista[+e.dataset.i].activo = e.checked; });
+        };
+        var mover = function(i, delta) {
+            leer();
+            var j = i + delta;
+            if (j < 0 || j >= lista.length) return;
+            var t = lista[i]; lista[i] = lista[j]; lista[j] = t;
+            pintar();
+        };
+        host.querySelector('#dsX').addEventListener('click', function() { host.innerHTML = ''; });
+        host.querySelector('#dsCancelar').addEventListener('click', function() { host.innerHTML = ''; });
+        host.querySelectorAll('.dsAcc').forEach(function(e) { e.addEventListener('change', function() { leer(); pintar(); }); });
+        host.querySelectorAll('.dsUp').forEach(function(b) { b.addEventListener('click', function() { mover(+b.dataset.i, -1); }); });
+        host.querySelectorAll('.dsDn').forEach(function(b) { b.addEventListener('click', function() { mover(+b.dataset.i, 1); }); });
+        host.querySelectorAll('.dsDel').forEach(function(b) { b.addEventListener('click', function() { leer(); lista.splice(+b.dataset.i, 1); pintar(); }); });
+        host.querySelector('#dsAdd').addEventListener('click', function() {
+            leer();
+            var n = host.querySelector('#dsNuevo').value.trim();
+            if (!n) return;
+            var id = 'd_' + n.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+            if (lista.some(function(d) { return d.id === id; })) { toast('Ya existe un destino con ese nombre', 'error'); return; }
+            lista.push({ id: id, label: n, icono: '📌', accion: 'cerrar', estados: ['en_stock_rma', 'retornado_proveedor'], activo: true });
+            pintar();
+        });
+        host.querySelector('#dsReset').addEventListener('click', async function() {
+            if (!confirm('¿Restaurar los destinos originales de Bodega 5?')) return;
+            cfg.destinos = null;
+            await __X.guardarFlujoPV(cfg);
+            toast('Destinos restaurados', 'success');
+            host.innerHTML = '';
+        });
+        host.querySelector('#dsGuardar').addEventListener('click', async function() {
+            leer();
+            for (var k = 0; k < lista.length; k++) {
+                var d = lista[k];
+                if (!d.label) { toast('Todos los destinos necesitan nombre', 'error'); return; }
+                if (d.accion === 'estado' && !d.estadoDestino) { toast('«' + d.label + '» necesita etapa destino', 'error'); return; }
+                if (!d.estados.length) { toast('«' + d.label + '» debe aplicar en al menos una etapa', 'error'); return; }
+            }
+            if (!lista.some(function(d) { return d.activo !== false; })) { toast('Debe haber al menos un destino activo', 'error'); return; }
+            cfg.destinos = lista;
+            var r = await __X.guardarFlujoPV(cfg);
+            if (r && r.ok === false) toast('Guardado localmente; la nube respondió: ' + (r.error || ''), 'warn');
+            else toast('Destinos guardados', 'success');
+            host.innerHTML = '';
+        });
+    };
+    pintar();
 }
 
 function _flotante(titulo, cuerpo, pie, ancho) {
@@ -22870,7 +23412,7 @@ async function _efectoDestino(c, destino, usuario) {
         var cod = String(c.sku || c.codigo || '').trim();
         if (cod && typeof getProducto === 'function' && typeof patchProducto === 'function') {
             var p = getProducto(cod);
-            if (p) patchProducto(cod, { stock: Math.max(0, (Number(p.stock) || 0) - 1) });
+            if (p) patchProducto(cod, { stock: Math.max(0, (Number(p.stock) || 0) - (Math.max(1, Math.floor(Number(c.cantidad)) || 1))) });
         }
         registrarHistorial(c, 'Producto dado de baja (merma)', usuario, 'SKU: ' + (cod || '—'));
         return { ok: true };
@@ -22896,15 +23438,16 @@ async function _altaStockRMA(c, usuario) {
     var _descSecundaria = [c.marca, c.modelo, c.serie].filter(Boolean).join(' · ');
 
     var ahoraISO = new Date().toISOString();
+    var qty = Math.max(1, Math.floor(Number(c.cantidad)) || 1);
     if (ya) {
-        ya.stock = (Number(ya.stock) || 0) + 1;
+        ya.stock = (Number(ya.stock) || 0) + qty;
         ya.casoId = c.id;
         if (!ya.casoNumero) ya.casoNumero = c.numero || '';
         if (!ya.descrip) ya.descrip = _descPrincipal;
         ya.actualizado = ahoraISO;
     } else {
         lista.push({
-            codProd: cod, descrip: _descPrincipal, descrip2: _descSecundaria, stock: 1,
+            codProd: cod, descrip: _descPrincipal, descrip2: _descSecundaria, stock: qty,
             familia: 'POST VENTA', subfamilia: '', serie: c.serie || '', bodega: '05',
             casoId: c.id, casoNumero: c.numero || '', diagnostico: c.diagnostico || '',
             origen: 'postventa', codigoTemporal: !(c.sku || c.codigo), actualizado: ahoraISO
@@ -23032,6 +23575,7 @@ function _esAdmin(rol) {
 }
 
 function _viajeHtml(c) {
+    if (typeof __X.cintaPV === 'function') return __X.cintaPV(c);
     var pasos = __X.viajeCaso(c);
     var col = { hecho: '#16a34a', actual: '#2563eb', omitido: '#cbd5e1', pendiente: '#e2e8f0' };
     var txt = { hecho: '✓', actual: '●', omitido: '–', pendiente: '' };
@@ -23783,12 +24327,13 @@ function _detalle(id, ext) {
                 '<textarea id="pvDiag" rows="3">' + escH(c.diagnostico || '') + '</textarea></div>' +
             (_enGestionTecnica(c) ?
                 '<div style="margin-top:10px;padding:10px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px;">' +
-                    '<b>Cerrar gestión técnica</b><div class="page-subtitle">Registra el diagnóstico, guarda y deriva el caso en un solo paso.</div>' +
+                    '<b>Resolver caso</b><div class="page-subtitle">Registra el diagnóstico y la resolución que elige el cliente.</div>' +
                     '<div class="toolbar" style="margin-top:8px;">' +
-                        '<button class="btn-success btn-sm" id="pvCierraRMA">➡ Requiere RMA · pasar a Gestión Post Venta</button>' +
-                        '<button class="btn-primary btn-sm" id="pvCierraOk">✔ Resuelto en Servicio Técnico</button>' +
+                        '<button class="btn-primary btn-sm" id="pvResolver">⚖️ Definir resolución</button>' +
                     '</div><div id="pvCierraErr" style="color:#b91c1c;font-size:12px;"></div></div>' : '')
             : '') +
+
+            _panelGestionAdmin(c) +
 
             _panelRMA(c, puedeGestionar) +
 
@@ -23824,7 +24369,7 @@ function _detalle(id, ext) {
             (c.estado !== 'cerrado' && _esAdmin(rol) ? '<button class="btn-danger btn-sm" id="pvForzar">⚡ Forzar etapa</button>' : '') +
             _siguientesPermitidos(c, rol).filter(function(n) { return !(_enGestionTecnica(c) && puedeGestionar && (n === 'en_stock_rma' || n === 'reparado')); }).map(n => '<button class="btn-primary btn-sm" data-estado="' + n + '">→ ' + escH(ESTADOS_PV[n].label) + '</button>').join('') +
             (c.estado === 'en_stock_rma' ? '<button class="btn-secondary btn-sm" id="pvGestionarRMA">📋 Gestionar RMA</button>' : '') +
-            (c.estado === 'en_stock_rma' ? '<button class="btn-danger btn-sm" id="pvMerma">🗑️ Dar de baja (merma)</button>' : '') +
+            _botonesBodega5(c) +
             (['en_rma','retornado_proveedor'].indexOf(c.estado) !== -1 ?
                 '<button class="btn-primary btn-sm" id="pvCerrarRMA">📋 Gestionar / Cerrar RMA</button>' : '') +
             '<button class="btn-outline btn-sm" id="pvImprimir">🖨️ Orden de servicio</button>' +
@@ -23953,24 +24498,8 @@ function _detalle(id, ext) {
 
     var btnTz = q('#pvTraza');
     if (btnTz) btnTz.addEventListener('click', function() { _trazaInicial = c.id; cerrar(); router.navegar('postventa', 'trazabilidad'); });
-    var cierraGT = async function(resultado) {
-        var u = getUsuarioActual();
-        var nu = u ? u.nombre : 'Sistema';
-        var err = q('#pvCierraErr');
-        var r = await __X.cerrarGestionTecnica(c.id, {
-            resultado: resultado,
-            diagnostico: q('#pvDiag') ? q('#pvDiag').value : undefined,
-            clasificacion: q('#pvClasif') ? q('#pvClasif').value : '',
-            responsable: q('#pvResp') ? q('#pvResp').value : ''
-        }, nu);
-        if (!r || !r.ok) { if (err) err.textContent = (r && r.error) || 'No se pudo cerrar la gestión'; return; }
-        try { await _efectoDestino(obtenerCaso(c.id), r.destino, nu); } catch (e4) { toast('Gestión cerrada, pero falló el efecto: ' + ((e4 && e4.message) || e4), 'warn'); }
-        toast(resultado === 'rma' ? 'Caso derivado a Gestión Post Venta' : 'Caso resuelto en Servicio Técnico', 'success');
-        cerrar();
-        refrescarVista();
-    };
-    var bRma = q('#pvCierraRMA'); if (bRma) bRma.addEventListener('click', function() { cierraGT('rma'); });
-    var bOk = q('#pvCierraOk'); if (bOk) bOk.addEventListener('click', function() { cierraGT('resuelto'); });
+    var bRes = q('#pvResolver');
+    if (bRes) bRes.addEventListener('click', function() { _modalResolucion(c, q, host, cerrar, refrescarVista); });
 
     var btnDer = q('#pvDerivar');
     if (btnDer) btnDer.addEventListener('click', function() { _modalDerivar(c, false, function() { cerrar(); refrescarVista(); }); });
@@ -23988,6 +24517,21 @@ function _detalle(id, ext) {
         cerrar();
         refrescarVista();
     });
+
+    host.querySelectorAll('[data-ga]').forEach(function(b) {
+        b.addEventListener('click', function() { _modalGestionAdmin(c.id, b.dataset.ga, cerrar, refrescarVista); });
+    });
+    var btnRecB5 = q('#pvRecepB5');
+    if (btnRecB5) btnRecB5.addEventListener('click', async function() {
+        var uR = getUsuarioActual();
+        var rR = await __X.confirmarRecepcionB5(c.id, uR ? uR.nombre : 'Sistema');
+        if (!rR.ok) { toast(rR.error, 'error'); return; }
+        toast('Recepción confirmada en Bodega 5', 'success');
+        cerrar();
+        refrescarVista();
+    });
+    var btnDestB5 = q('#pvDestinoB5');
+    if (btnDestB5) btnDestB5.addEventListener('click', function() { _abrirDestinoBodega5(obtenerCaso(c.id) || c, rol, cerrar, refrescarVista); });
 
     var btnMerma = q('#pvMerma');
     if (btnMerma) btnMerma.addEventListener('click', async () => {
@@ -24199,9 +24743,14 @@ function _configMaestros(box) {
     '<div class="section"><h2>🧭 Flujo del caso: etapas y áreas de derivación</h2>' +
         '<div class="page-subtitle">Nombre, color y activación de etapas, transiciones permitidas, áreas de derivación y exigencia de diagnóstico antes de pasar a Gestión Post Venta.</div>' +
         '<div class="toolbar" style="margin-top:8px;"><button class="btn-secondary btn-sm" id="flujoEditar">⚙️ Editar flujo</button><button class="btn-outline btn-sm" id="flujoReset">Restaurar valores de fábrica</button></div></div>' +
+    '<div class="section"><h2>📦 Listas de Bodega 5 y resolución</h2><div class="page-subtitle">Opciones configurables que se ofrecen en la resolución del cliente, en el destino de Bodega 5 y en el ingreso interno.</div><div class="toolbar" style="margin-top:8px;"><button class="btn-secondary btn-sm" id="destEditar">⚙️ Destinos de Bodega 5</button><button class="btn-secondary btn-sm" id="resEditar">⚖️ Resoluciones</button><button class="btn-secondary btn-sm" id="gesEditar">🧾 Gestiones administrativas</button><button class="btn-secondary btn-sm" id="oriEditar">📥 Orígenes de ingreso interno</button></div></div>' +
     '</div><div id="cfgModal"></div>';
 
     box.querySelector('#flujoEditar').addEventListener('click', function() { _editorFlujo(box.querySelector('#cfgModal')); });
+    box.querySelector('#destEditar').addEventListener('click', function() { _editorDestinos(box.querySelector('#cfgModal')); });
+    box.querySelector('#resEditar').addEventListener('click', function() { _editorListaConfig(box.querySelector('#cfgModal'), 'resoluciones', '⚖️ Resoluciones del cliente', {}); });
+    box.querySelector('#gesEditar').addEventListener('click', function() { _editorListaConfig(box.querySelector('#cfgModal'), 'gestiones', '🧾 Gestiones administrativas', { monto: true, agregar: true }); });
+    box.querySelector('#oriEditar').addEventListener('click', function() { _editorListaConfig(box.querySelector('#cfgModal'), 'origenes', '📥 Orígenes de ingreso interno', { agregar: true }); });
     box.querySelector('#flujoReset').addEventListener('click', async function() {
         if (!confirm('¿Restaurar el flujo original de Post Venta?')) return;
         await __X.restaurarFlujoPV();
@@ -24851,8 +25400,314 @@ __X.renderPostVenta = renderPostVenta;
 __X.modalGestionRMA = _modalGestionRMA;
 __X.ordenServicioPV = _ordenServicio;
 })();
-
 window.__FIN=(window.__FIN||[]);window.__FIN.push("09d_postventa");</script>
+<script>window.__INICIO=(window.__INICIO||[]);window.__INICIO.push("09i_pv_vista");
+(function(){
+const X = __X;
+const escH = X.escH;
+const escAttr = X.escAttr;
+
+const ETAPAS_PV = [
+    { id: 'ing', nombre: 'Ingreso' },
+    { id: 'eva', nombre: 'Evaluación' },
+    { id: 'res', nombre: 'Resuelto con cliente' },
+    { id: 'b5', nombre: 'En Bodega 5' },
+    { id: 'prov', nombre: 'En proveedor' },
+    { id: 'ent', nombre: 'Listo para entrega' },
+    { id: 'cer', nombre: 'Cerrado' }
+];
+
+const ESTADO_ETAPA = {
+    recepcionado: 'ing',
+    en_sstt: 'eva',
+    devolucion_venta: 'res',
+    rechazado: 'res',
+    en_stock_rma: 'b5',
+    en_rma: 'b5',
+    pendiente_proveedor: 'prov',
+    retornado_proveedor: 'prov',
+    reparado: 'ent',
+    retornado_tienda: 'ent',
+    resuelto_espera: 'ent',
+    entrega_cliente: 'ent',
+    cerrado: 'cer'
+};
+
+const AREA_ETAPA = { ingreso: 'ing', servicio_tecnico: 'eva', gestion_postventa: 'b5', rma_proveedor: 'b5', tienda: 'ent' };
+
+const ESTADOS_GESTION = ['en_stock_rma', 'en_rma', 'retornado_proveedor'];
+const ESTADOS_TIENDA = ['reparado', 'retornado_tienda', 'resuelto_espera', 'entrega_cliente', 'rechazado'];
+const ESTADOS_POR_CERRAR = ['devolucion_venta', 'rechazado', 'reparado', 'retornado_tienda', 'resuelto_espera', 'entrega_cliente'];
+
+const BANDEJAS = [
+    { id: 'meToca', nombre: 'Me toca a mí', color: '#6b2a72' },
+    { id: 'esperando', nombre: 'Esperando a otros', color: '#d97706' },
+    { id: 'proveedor', nombre: 'Con proveedor', color: '#7c3aed' },
+    { id: 'porCerrar', nombre: 'Por cerrar', color: '#0d9488' },
+    { id: 'vencidos', nombre: 'Vencidos', color: '#dc2626' },
+    { id: 'admin', nombre: 'Gestión administrativa', color: '#b45309' }
+];
+
+let _host = null;
+let _filtro = 'meToca';
+
+function _estadoDe(c) { return (X.ESTADOS_PV && X.ESTADOS_PV[c.estado]) || { label: c.estado || '', color: '#94a3b8' }; }
+
+function etapaDeCaso(c) {
+    var id = ESTADO_ETAPA[c.estado] || AREA_ETAPA[c.areaActual] || 'eva';
+    var idx = 0;
+    for (var i = 0; i < ETAPAS_PV.length; i++) { if (ETAPAS_PV[i].id === id) { idx = i; break; } }
+    return { id: id, idx: idx, nombre: ETAPAS_PV[idx].nombre, sub: _estadoDe(c).label };
+}
+
+function _dias(f) {
+    if (!f) return 0;
+    var t = new Date(f).getTime();
+    return isNaN(t) ? 0 : Math.max(0, Math.floor((Date.now() - t) / 86400000));
+}
+
+function diasEnEtapa(c) {
+    var h = (c.historial || []).filter(function(x) { return /→/.test(x.evento || ''); });
+    return _dias(h.length ? h[h.length - 1].fecha : c.fechaCreacion);
+}
+
+function ubicacionCaso(c) {
+    var r = c.rma || {};
+    switch (c.estado) {
+        case 'recepcionado': return 'Tienda';
+        case 'en_sstt': return 'Servicio Técnico';
+        case 'en_stock_rma':
+        case 'en_rma':
+        case 'retornado_proveedor': return 'Bodega 5';
+        case 'pendiente_proveedor': return 'Proveedor' + (c.proveedor ? ' · ' + c.proveedor : '');
+        case 'reparado': return 'Por retornar a tienda';
+        case 'entrega_cliente': return 'En entrega al cliente';
+        case 'retornado_tienda':
+        case 'resuelto_espera':
+        case 'rechazado':
+        case 'devolucion_venta': return 'Tienda';
+        case 'cerrado': return '—';
+    }
+    return r.proveedorId ? 'Proveedor' : '—';
+}
+
+function responsableCaso(c) {
+    if (c.asignadoA) return c.asignadoA;
+    switch (c.estado) {
+        case 'recepcionado':
+        case 'en_sstt': return c.respSSTT || 'Servicio Técnico';
+        case 'en_stock_rma':
+        case 'en_rma':
+        case 'retornado_proveedor': return 'Postventa / RMA';
+        case 'pendiente_proveedor': return 'Proveedor';
+        case 'devolucion_venta': return 'Administración';
+        case 'cerrado': return '—';
+    }
+    return c.responsable || 'Tienda';
+}
+
+function relojCaso(c) {
+    var e = etapaDeCaso(c);
+    var r = c.rma || {};
+    if (c.estado === 'cerrado') return { txt: '', nivel: '', titulo: '' };
+    if (e.id === 'eva') {
+        var s = X.slaCaso(c);
+        if (s && s.aplica) {
+            var nivel = s.excedido ? 'late' : (s.restantes <= 12 ? 'warn' : 'ok');
+            return { txt: s.horas + 'h / ' + s.limite + 'h', nivel: s.detenido ? 'ok' : nivel, titulo: 'SLA de Servicio Técnico' + (s.detenido ? ' (detenido)' : '') };
+        }
+    }
+    if (c.estado === 'pendiente_proveedor' && r.fechaEnvio) {
+        return { txt: _dias(r.fechaEnvio) + 'd con el proveedor', nivel: '', titulo: 'Sin plazo fijo: depende de la respuesta del proveedor' };
+    }
+    if (ESTADOS_GESTION.indexOf(c.estado) !== -1) {
+        return { txt: diasEnEtapa(c) + 'd en Bodega 5', nivel: '', titulo: 'Sin plazo fijo: se define caso a caso' };
+    }
+    return { txt: diasEnEtapa(c) + 'd', nivel: '', titulo: 'Días en esta etapa' };
+}
+
+function _visitada(c, id) {
+    var r = c.rma || {};
+    switch (id) {
+        case 'ing': return true;
+        case 'eva': return !!c.fechaSSTT || !!c.diagnostico;
+        case 'res': return !!c.resultadoSSTT || !!c.fechaResolucion || c.estado === 'devolucion_venta' || c.estado === 'rechazado';
+        case 'b5': return !!c.fechaStockRMA || !!r.numeroRMA || !!r.fechaCompra || !!r.fechaEnvio || ESTADOS_GESTION.indexOf(c.estado) !== -1;
+        case 'prov': return !!r.fechaEnvio || c.estado === 'pendiente_proveedor' || c.estado === 'retornado_proveedor';
+        case 'ent': return ESTADOS_TIENDA.indexOf(c.estado) !== -1 || c.estado === 'cerrado';
+    }
+    return c.estado === 'cerrado';
+}
+
+function pasosCaso(c) {
+    var e = etapaDeCaso(c);
+    return ETAPAS_PV.map(function(p, i) {
+        var estado;
+        if (c.estado === 'cerrado') estado = (i === ETAPAS_PV.length - 1 || _visitada(c, p.id)) ? 'hecho' : 'omitido';
+        else if (i === e.idx) estado = 'actual';
+        else if (i < e.idx) estado = _visitada(c, p.id) ? 'hecho' : 'omitido';
+        else estado = 'pendiente';
+        return { id: p.id, nombre: p.nombre, estado: estado };
+    });
+}
+
+function cintaHtml(c, compacta) {
+    var col = { hecho: '#16a34a', actual: '#2563eb', omitido: '#cbd5e1', pendiente: '#e2e8f0' };
+    var marca = { hecho: '✓', actual: '●', omitido: '–', pendiente: '' };
+    var alto = compacta ? 5 : 6;
+    return '<div style="display:flex;gap:' + (compacta ? 3 : 4) + 'px;align-items:flex-start;' + (compacta ? 'min-width:200px;' : 'margin:0 0 8px;flex-wrap:wrap;') + '">' +
+        pasosCaso(c).map(function(p) {
+            var apagado = p.estado === 'pendiente' || p.estado === 'omitido';
+            return '<div style="flex:1;' + (compacta ? '' : 'min-width:92px;') + 'text-align:center;" title="' + escAttr(p.nombre) + '">' +
+                '<div style="height:' + alto + 'px;border-radius:3px;background:' + col[p.estado] + ';' + (compacta ? '' : 'margin-bottom:5px;') + '"></div>' +
+                (compacta ? '' : '<div style="font-size:11px;font-weight:' + (p.estado === 'actual' ? '800' : '600') + ';color:' + (apagado ? '#94a3b8' : '#0f172a') + ';">' + marca[p.estado] + ' ' + escH(p.nombre) + '</div>') +
+                '</div>';
+        }).join('') + '</div>';
+}
+
+function _badgeReloj(rl) {
+    if (!rl.txt) return '<span class="page-subtitle">—</span>';
+    var cls = rl.nivel === 'late' ? 'badge-red' : (rl.nivel === 'warn' ? 'badge-amber' : (rl.nivel === 'ok' ? 'badge-green' : ''));
+    return '<span class="badge ' + cls + '" title="' + escAttr(rl.titulo) + '">' + escH(rl.txt) + '</span>';
+}
+
+function cintaPV(c) {
+    var e = etapaDeCaso(c);
+    var rl = relojCaso(c);
+    return cintaHtml(c, false) +
+        '<div class="page-subtitle" style="margin:0 0 12px;">' +
+        'Etapa <b>' + (e.idx + 1) + ' de ' + ETAPAS_PV.length + ' · ' + escH(e.nombre) + '</b> (' + escH(e.sub) + ')' +
+        ' · Dónde está: <b>' + escH(ubicacionCaso(c)) + '</b>' +
+        ' · Quién lo tiene: <b>' + escH(responsableCaso(c)) + '</b>' +
+        ' · ' + diasEnEtapa(c) + ' día(s) en la etapa ' + _badgeReloj(rl) +
+        (c.destinoBodega5 && c.destinoBodega5.etiqueta ? ' · Destino: <b>' + escH(c.destinoBodega5.etiqueta) + '</b> (autorizó ' + escH(c.destinoBodega5.autorizadoPor) + ')' : '') +
+        (X.gestionesPendientesPV(c).length ? ' · <span class="badge badge-amber">Gestión administrativa pendiente (' + X.gestionesPendientesPV(c).length + ')</span>' : '') +
+        '</div>';
+}
+
+function _puede(perm) {
+    var rol = X.getRolActual ? X.getRolActual() : null;
+    if (!rol || typeof X.tienePermisoGranular !== 'function') return true;
+    return X.tienePermisoGranular(rol, perm);
+}
+
+function _esVencido(c) {
+    if (c.estado === 'cerrado') return false;
+    var rl = relojCaso(c);
+    return rl.nivel === 'late';
+}
+
+function _meToca(c, nombre) {
+    if (c.estado === 'cerrado') return false;
+    if (nombre && c.asignadoA === nombre) return true;
+    if (c.asignadoA && nombre && c.asignadoA !== nombre) return false;
+    var admin = _puede('postventa:admin') || _puede('postventa:control_total');
+    if ((c.estado === 'recepcionado' || c.estado === 'en_sstt') && (_puede('postventa:sstt') || admin)) return true;
+    if (ESTADOS_GESTION.indexOf(c.estado) !== -1 && (admin || _puede('postventa:gestion_rma') || _puede('postventa:proveedor'))) return true;
+    if (c.estado === 'devolucion_venta' && admin) return true;
+    if (ESTADOS_TIENDA.indexOf(c.estado) !== -1 && _puede('postventa:crear') && (!nombre || c.responsable === nombre || admin)) return true;
+    return false;
+}
+
+function clasificarCasos(lista, nombre) {
+    var out = { meToca: [], esperando: [], proveedor: [], porCerrar: [], vencidos: [], admin: [] };
+    lista.forEach(function(c) {
+        if (X.gestionesPendientesPV(c).length) out.admin.push(c);
+        if (c.estado === 'cerrado') return;
+        var mio = _meToca(c, nombre);
+        if (mio) out.meToca.push(c);
+        if (c.estado === 'pendiente_proveedor') out.proveedor.push(c);
+        else if (!mio) out.esperando.push(c);
+        if (ESTADOS_POR_CERRAR.indexOf(c.estado) !== -1) out.porCerrar.push(c);
+        if (_esVencido(c)) out.vencidos.push(c);
+    });
+    return out;
+}
+
+function _ordenar(lista) {
+    return lista.slice().sort(function(a, b) {
+        var va = _esVencido(a) ? 1 : 0, vb = _esVencido(b) ? 1 : 0;
+        if (va !== vb) return vb - va;
+        return diasEnEtapa(b) - diasEnEtapa(a);
+    });
+}
+
+function _vacio(id) {
+    var t = {
+        meToca: 'No tienes casos pendientes de acción.',
+        esperando: 'No hay casos esperando a otras áreas.',
+        proveedor: 'No hay productos con proveedores.',
+        porCerrar: 'No hay casos por cerrar.',
+        vencidos: 'No hay casos vencidos.',
+        admin: 'No hay gestiones administrativas pendientes.'
+    };
+    return t[id] || 'Sin casos.';
+}
+
+function _origenLabel(id) {
+    var o = X.listaConfigPV('origenes', false).filter(function(x) { return x.id === id; })[0];
+    return o ? o.label : id;
+}
+
+function _filas(lista) {
+    if (!lista.length) return '<tr><td colspan="7" style="text-align:center;color:#94a3b8;padding:18px;">' + escH(_vacio(_filtro)) + '</td></tr>';
+    return _ordenar(lista).map(function(c) {
+        var e = _estadoDe(c);
+        var rl = relojCaso(c);
+        return '<tr>' +
+            '<td><b style="color:#4a1b52;">' + escH(c.numero) + '</b><br><small class="page-subtitle">' + escH(String(c.fechaCreacion || '').slice(0, 10)) + '</small></td>' +
+            '<td>' + escH(c.descripcion || ((c.marca || '') + ' ' + (c.modelo || '')).trim() || c.sku || '—') + (Number(c.cantidad) > 1 ? ' × ' + escH(String(c.cantidad)) : '') + '<br><small class="page-subtitle">' + escH(c.origenInterno ? 'Ingreso interno · ' + _origenLabel(c.origenInterno) : (c.cliente || '—') + (c.tipoSolicitud ? ' · ' + c.tipoSolicitud : '')) + '</small></td>' +
+            '<td>' + cintaHtml(c, true) + '<small class="page-subtitle">' + escH(etapaDeCaso(c).nombre) + ' · <span style="color:' + e.color + ';font-weight:700;">' + escH(e.label) + '</span></small></td>' +
+            '<td>' + escH(ubicacionCaso(c)) + '</td>' +
+            '<td>' + escH(responsableCaso(c)) + '</td>' +
+            '<td style="text-align:center;">' + _badgeReloj(rl) + '</td>' +
+            '<td style="text-align:center;white-space:nowrap;"><button class="btn-primary btn-sm" data-abrir="' + escAttr(c.id) + '">Abrir</button></td>' +
+            '</tr>';
+    }).join('');
+}
+
+function renderBandeja(cont) {
+    _host = cont;
+    var u = X.getUsuarioActual ? X.getUsuarioActual() : null;
+    var nombre = u ? u.nombre : '';
+    var grupos = clasificarCasos(X.casos(), nombre);
+    var chips = BANDEJAS.filter(function(b) { return b.id !== 'admin' || X.puedeGestionAdminPV(); }).map(function(b) {
+        var n = grupos[b.id].length;
+        var activo = b.id === _filtro;
+        return '<div class="kpi kpi-click" data-bj="' + b.id + '" style="border-left-color:' + b.color + ';cursor:pointer;' + (activo ? 'box-shadow:0 0 0 2px ' + b.color + ';' : '') + '">' +
+            '<div class="kpi-label">' + escH(b.nombre) + '</div><div class="kpi-value" style="color:' + b.color + ';">' + n + '</div></div>';
+    }).join('');
+    cont.innerHTML =
+        '<div class="page-title-bar"><div class="ptb-left"><h1>📥 Mi bandeja</h1><div class="ptb-sub">Qué te toca, qué espera a otros y qué está con el proveedor</div></div>' +
+        '<div class="ptb-right">' + (_puede('postventa:crear') ? '<button class="btn-primary btn-sm" id="bjNuevo">+ Nuevo caso</button>' : '') + '</div></div>' +
+        '<div class="kpi-grid">' + chips + '</div>' +
+        '<div class="section" style="margin-top:16px;"><h2>' + escH(BANDEJAS.filter(function(b) { return b.id === _filtro; })[0].nombre) + ' · ' + grupos[_filtro].length + ' caso(s)</h2>' +
+        '<div class="table-wrap"><table><thead><tr><th>Caso</th><th>Producto / cliente</th><th>Recorrido</th><th>Dónde está</th><th>Quién lo tiene</th><th>Reloj</th><th>Acción</th></tr></thead>' +
+        '<tbody>' + _filas(grupos[_filtro]) + '</tbody></table></div></div>' +
+        '<div id="bjModal"></div>';
+    cont.querySelectorAll('[data-bj]').forEach(function(el) {
+        el.addEventListener('click', function() { _filtro = el.getAttribute('data-bj'); renderBandeja(cont); });
+    });
+    cont.querySelectorAll('[data-abrir]').forEach(function(b) {
+        b.addEventListener('click', function() {
+            X.abrirFichaCaso(b.getAttribute('data-abrir'), cont.querySelector('#bjModal'), function() { renderBandeja(cont); });
+        });
+    });
+    var nb = cont.querySelector('#bjNuevo');
+    if (nb) nb.addEventListener('click', function() { X.router.navegar('postventa', 'nuevo'); });
+}
+
+X.ETAPAS_PV = ETAPAS_PV;
+X.etapaDeCaso = etapaDeCaso;
+X.ubicacionCaso = ubicacionCaso;
+X.responsableCaso = responsableCaso;
+X.relojCaso = relojCaso;
+X.diasEnEtapa = diasEnEtapa;
+X.cintaPV = cintaPV;
+X.clasificarCasosPV = clasificarCasos;
+X.renderBandejaPV = renderBandeja;
+})();
+window.__FIN=(window.__FIN||[]);window.__FIN.push("09i_pv_vista");</script>
 
 
 <script>window.__INICIO=(window.__INICIO||[]);window.__INICIO.push("09b_comercial");
@@ -31636,7 +32491,7 @@ window.__FIN=(window.__FIN||[]);window.__FIN.push("restauracion integral");</scr
 
 <script>
 (function(){
-  var PROVEEDORES = {"ROLES":"01_base","tienePermiso":"01_base","MODULOS":"01_base","formatCLP":"01_base","formatPct":"01_base","toNumber":"01_base","nuevoId":"01_base","escH":"01_base","escAttr":"01_base","toast":"01_base","protegerRender":"01_base","parseFechaFlexible":"01_base","parseFechaCC":"01_base","parseFechaEstricta":"01_base","mesTextoANumero":"01_base","validarRUT":"01_base","formatMoneyInput":"01_base","parseMoneyInput":"01_base","store":"01_base","hashPassword":"01_base","cargarUsuarios":"01_base","migrarUsuariosSiHaceFalta":"01_base","guardarUsuario":"01_base","eliminarUsuario":"01_base","alternarActivo":"01_base","login":"01_base","logout":"01_base","restaurarSesion":"01_base","getUsuarioActual":"01_base","isAutenticado":"01_base","getRolActual":"01_base","setRolActual":"01_base","overridesUsuario":"01_base","PERMISOS_DISPONIBLES":"01_base","cargarPermisos":"01_base","permisosDeRol":"01_base","tienePermisoGranular":"01_base","guardarPermisoRol":"01_base","guardarTodosLosPermisos":"01_base","materializarPermisosLegacy":"01_base","servidorDisponible":"02_nucleo","llamar":"02_nucleo","apiGuardarProceso":"02_nucleo","apiObtenerProcesos":"02_nucleo","apiEliminarProceso":"02_nucleo","apiObtenerColeccion":"02_nucleo","apiGuardarColeccion":"02_nucleo","estadoServidor":"02_nucleo","normalizarRut":"02_nucleo","cargarClientes":"02_nucleo","buscarCliente":"02_nucleo","guardarCliente":"02_nucleo","eliminarCliente":"02_nucleo","autoconstruirDesdeDocumentos":"02_nucleo","cargarIndicadores":"02_nucleo","indicadores":"02_nucleo","valorUF":"02_nucleo","valorDolar":"02_nucleo","onIndicadoresCambian":"02_nucleo","guardarIndicadores":"02_nucleo","pesosAUF":"02_nucleo","ufAPesos":"02_nucleo","pesosADolar":"02_nucleo","cargarAcreedores":"02_nucleo","guardarAcreedor":"02_nucleo","eliminarAcreedor":"02_nucleo","acreedorPorDefecto":"02_nucleo","ESTADOS_PROCESO":"02_nucleo","TRANSICIONES":"02_nucleo","FECHA_POR_ESTADO":"02_nucleo","ACCIONES_AUTOMATICAS":"02_nucleo","esTransicionValida":"02_nucleo","siguientesEstados":"02_nucleo","GRUPOS":"02_nucleo","contextoDe":"02_nucleo","grupoDeModulo":"02_nucleo","cargarProcesos":"02_nucleo","procesos":"02_nucleo","crearProceso":"02_nucleo","obtenerProcesoPorReferencia":"02_nucleo","obtenerProceso":"02_nucleo","procesosDeCliente":"02_nucleo","transitarProceso":"02_nucleo","registrarEventoProceso":"02_nucleo","registrarEventoGlobal":"02_nucleo","eliminarProceso":"02_nucleo","timelineDeProceso":"02_nucleo","migrarProcesosSiHaceFalta":"02_nucleo","MAESTROS_PV":"02_nucleo","cargarMaestrosPV":"02_nucleo","maestro":"02_nucleo","guardarMaestro":"02_nucleo","agregarAMaestro":"02_nucleo","cargarProveedoresPV":"02_nucleo","proveedoresPV":"02_nucleo","guardarProveedorPV":"02_nucleo","eliminarProveedorPV":"02_nucleo","buscarProveedorPV":"02_nucleo","SLA_SSTT_HORAS":"02_nucleo","ESTADOS_PV":"02_nucleo","TRANSICIONES_PV":"02_nucleo","TIPOS_SOLICITUD":"02_nucleo","CLASIFICACIONES":"02_nucleo","cargarCasos":"02_nucleo","casos":"02_nucleo","validarGarantia":"02_nucleo","slaCaso":"02_nucleo","crearCaso":"02_nucleo","obtenerCaso":"02_nucleo","casosDeCliente":"02_nucleo","transitarCaso":"02_nucleo","actualizarCaso":"02_nucleo","registrarHistorial":"02_nucleo","eliminarCaso":"02_nucleo","indicadoresPV":"02_nucleo","validarGarantiaProveedor":"02_nucleo","registrarCompraRMA":"02_nucleo","derivarAProveedor":"02_nucleo","registrarRetornoProveedor":"02_nucleo","diasEnProveedor":"02_nucleo","agregarEvidencia":"02_nucleo","eliminarEvidencia":"02_nucleo","fundamentoLegalRechazo":"02_nucleo","resolverRechazo":"02_nucleo","cargarConfig":"02_nucleo","estadoSync":"02_nucleo","guardarUrl":"02_nucleo","subirHoja":"02_nucleo","bajarHoja":"02_nucleo","estadoGlobal":"02_nucleo","onEstadoGlobalCambia":"02_nucleo","MODULOS_SYNC":"02_nucleo","subirModulo":"02_nucleo","bajarModulo":"02_nucleo","subirTodo":"02_nucleo","router":"02_nucleo","ejecutarMigraciones":"02_nucleo","asegurarCliente":"03_ui","abrirFichaCliente":"03_ui","abrirDirecciones":"03_ui","resumenDirecciones":"03_ui","cargarPreferencia":"03_ui","abrirConfigColumnas":"03_ui","crearPaginador":"03_ui","crearEstadoFiltros":"03_ui","activo":"03_ui","aplicarFiltros":"03_ui","icono":"03_ui","engancharIconos":"03_ui","montarMenu":"03_ui","dibujarMenu":"03_ui","mostrarLogin":"03_ui","montarSesionHeader":"03_ui","armarDocumento":"03_ui","imprimirDocumento":"03_ui","descargarWord":"03_ui","barraDoc":"03_ui","kpiDoc":"03_ui","exportarExcel":"03_ui","asegurarPendientes":"04a_comun","recalcularItem":"04a_comun","resumenPendientes":"04a_comun","registrarDespachoDePedido":"04a_comun","abrirPendientes":"04a_comun","siguientePaso":"04a_comun","panelSiguientePaso":"04a_comun","pendientesDeRol":"04a_comun","renderSeguimiento":"04a_comun","renderArea":"04b_areas_reportes","renderReportes":"04b_areas_reportes","subir":"05a_comun_catalogo","bajar":"05a_comun_catalogo","KEY_DB":"05a_comun_catalogo","KEY_MODS":"05a_comun_catalogo","esBarcodeValido":"05a_comun_catalogo","cargarCatalogo":"05a_comun_catalogo","productos":"05a_comun_catalogo","getProducto":"05a_comun_catalogo","patchProducto":"05a_comun_catalogo","patchProductosMasivo":"05a_comun_catalogo","agregarProducto":"05a_comun_catalogo","existeCodigo":"05a_comun_catalogo","reemplazarCatalogo":"05a_comun_catalogo","total":"05a_comun_catalogo","MULTA_DEFAULT":"05a_comun_catalogo","configMultas":"05a_comun_catalogo","asegurarCamposPlazo":"05a_comun_catalogo","diasEntre":"05a_comun_catalogo","diasParaVencer":"05a_comun_catalogo","calcularMulta":"05a_comun_catalogo","registrarDespachoPlazo":"05a_comun_catalogo","stockDisponible":"05a_comun_catalogo","ajustarReserva":"05a_comun_catalogo","registrarEvento":"05a_comun_catalogo","promedioEntreEventos":"05a_comun_catalogo","renderCatalogo":"05a_comun_catalogo","renderAsociar":"05b_asociar_escanear","renderEscanear":"05b_asociar_escanear","renderInventario":"05c_inventario","CAMPO_LIBRE":"05d_formatos","CAMPOS":"05d_formatos","BASES_FORMATO":"05d_formatos","camposDe":"05d_formatos","baseSugerida":"05d_formatos","DIMENSIONES_DEFAULT":"05d_formatos","cargarFormatos":"05d_formatos","formatos":"05d_formatos","listaPorProceso":"05d_formatos","getFormato":"05d_formatos","guardarFormato":"05d_formatos","eliminarFormato":"05d_formatos","restaurarFormatosDefault":"05d_formatos","FUENTES":"06_rotulado","PROP_DEFECTO":"06_rotulado","propCampo":"06_rotulado","renderRotulado":"06_rotulado","plantillasRapido":"06_rotulado","guardarPlantillaRapido":"06_rotulado","eliminarPlantillaRapido":"06_rotulado","resolverMarcadores":"06_rotulado","imprimirEtiquetas":"06_rotulado","calcularPesos":"07a_cotizador_ot","estimarCosto":"07a_cotizador_ot","construirUrlOperador":"07a_cotizador_ot","renderCotizador":"07a_cotizador_ot","cargarOTs":"07a_cotizador_ot","cargarConfigsReporte":"07a_cotizador_ot","crearOT":"07a_cotizador_ot","asignarPedidoAOT":"07a_cotizador_ot","renderOT":"07a_cotizador_ot","renderDespachos":"07a_cotizador_ot","agregarFilaDesdeExterno":"07a_cotizador_ot","renderPacking":"07b_packing","agregarDesdeExterno":"07b_packing","renderPedidos":"07c_pedidos","renderPlazos":"07d_logistica_resto","TIPOS_INCIDENCIA":"07d_logistica_resto","asegurarIncidencias":"07d_logistica_resto","abrirModalIncidencia":"07d_logistica_resto","renderIncidencias":"07d_logistica_resto","renderDashLogistica":"07d_logistica_resto","renderLogistica":"07d_logistica_resto","cargarTasas":"08a_cobranza_datos","tasas":"08a_cobranza_datos","guardarTasas":"08a_cobranza_datos","restaurarTasasDefault":"08a_cobranza_datos","getUltimaTasa":"08a_cobranza_datos","getTasaAnualMes":"08a_cobranza_datos","calcularInteresesDetallado":"08a_cobranza_datos","verificarCoberturaTasas":"08a_cobranza_datos","totalesGestion":"08a_cobranza_datos","recalcular":"08a_cobranza_datos","importarTasasDesdeFilas":"08a_cobranza_datos","totalesCobranza":"08a_cobranza_datos","tablaDatosTextoCobranza":"08a_cobranza_datos","textoNivelCobranza":"08a_cobranza_datos","construirCorreoCobranza":"08a_cobranza_datos","urlGmail":"08a_cobranza_datos","construirReporteCobranzaHTML":"08a_cobranza_datos","INCUMPLIMIENTOS":"08a_cobranza_datos","textoFundamentos":"08a_cobranza_datos","textoArgumentosDescargos":"08a_cobranza_datos","CAUSALES_DESCARGOS":"08a_cobranza_datos","cargarPersonalizaciones":"08a_cobranza_datos","getPlantilla":"08a_cobranza_datos","guardarPersonalizada":"08a_cobranza_datos","restaurar":"08a_cobranza_datos","tienePersonalizacion":"08a_cobranza_datos","listaPlantillas":"08a_cobranza_datos","cargarPlantillaDesdeArchivo":"08a_cobranza_datos","renderPlantilla":"08a_cobranza_datos","buildDatosLegal":"08a_cobranza_datos","buildDatosDescargos":"08a_cobranza_datos","abrirDocumento":"08b_cobranza_ui","elegirPlantilla":"08b_cobranza_ui","generarCartaCobranza":"08b_cobranza_ui","generarPropuestaComercial":"08b_cobranza_ui","estado":"08b_cobranza_ui","cargarEstado":"08b_cobranza_ui","guardarEstado":"08b_cobranza_ui","calcVencimiento":"08b_cobranza_ui","calcDiasAtraso":"08b_cobranza_ui","cargarHistorial":"08b_cobranza_ui","guardarEnHistorial":"08b_cobranza_ui","registrarGestion":"08b_cobranza_ui","abrirBitacoraFactura":"08b_cobranza_ui","renderFacturas":"08b_cobranza_ui","renderDocumentos":"08b_cobranza_ui","renderDescargos":"08b_cobranza_ui","renderGestor":"08b_cobranza_ui","renderTasasView":"08b_cobranza_ui","renderCobranza":"08b_cobranza_ui","renderPlanRecuperacion":"08c_plan_recuperacion","KEY":"09a_finanzas","docs":"09a_finanzas","cargar":"09a_finanzas","guardar":"09a_finanzas","push":"09a_finanzas","removeAt":"09a_finanzas","indexOf":"09a_finanzas","calcularVencimientoCC":"09a_finanzas","calcularDiasAtrasoCC":"09a_finanzas","recalcularDocCC":"09a_finanzas","riesgoCC":"09a_finanzas","calcularEstadoAuto":"09a_finanzas","estadoManual":"09a_finanzas","filtrarCC":"09a_finanzas","excelSerialToDate":"09a_finanzas","parsearBitacoraCC":"09a_finanzas","abrirModalCC":"09a_finanzas","abrirBitacora":"09a_finanzas","obsMasiva":"09a_finanzas","mostrarRelaciones":"09a_finanzas","renderFinanzas":"09a_finanzas","correosArea":"09a_finanzas","urlNotificarArea":"09a_finanzas","renderFacturacion":"09a_finanzas","PLANTILLAS_PV":"09c_pvdocs","cargarPlantillasPV":"09c_pvdocs","getPlantillaPV":"09c_pvdocs","guardarPlantillaPV":"09c_pvdocs","restaurarPlantillaPV":"09c_pvdocs","listaPlantillasPV":"09c_pvdocs","renderPlantillaPV":"09c_pvdocs","datosCasoPV":"09c_pvdocs","correoResolucion":"09c_pvdocs","renderPostVenta":"09d_postventa","calcularRiesgo":"09b_comercial","renderRiesgo":"09b_comercial","renderNotaVenta":"09b_comercial","renderLicitaciones":"09b_comercial","renderHistorialCliente":"09b_comercial","renderComercial":"09b_comercial","renderClientes":"09e_clientes","contactosDeCliente":"09e_clientes","renderAcreedores":"09g_acreedores","abrirFormAcreedor":"09g_acreedores","renderGestionRMA":"09f_rma_gestion","importarRMA_abrirModal":"09f_rma_gestion","importarRMACompras_Excel":"09f_rma_gestion","importarRMANC_Excel":"09f_rma_gestion","importarRMAStock_Excel":"09f_rma_gestion","buscarUltimaCompraRMA":"09f_rma_gestion","renderDatosMaestros":"10_admin_app","renderUsuarios":"10_admin_app","renderAdmin":"10_admin_app","renderDashboard":"10_admin_app","generarNotificaciones":"10_admin_app","noLeidas":"10_admin_app","marcarTodasLeidas":"10_admin_app","montarCampana":"10_admin_app"};
+  var PROVEEDORES = {"ROLES":"01_base","tienePermiso":"01_base","MODULOS":"01_base","formatCLP":"01_base","formatPct":"01_base","toNumber":"01_base","nuevoId":"01_base","escH":"01_base","escAttr":"01_base","toast":"01_base","protegerRender":"01_base","parseFechaFlexible":"01_base","parseFechaCC":"01_base","parseFechaEstricta":"01_base","mesTextoANumero":"01_base","validarRUT":"01_base","formatMoneyInput":"01_base","parseMoneyInput":"01_base","store":"01_base","hashPassword":"01_base","cargarUsuarios":"01_base","migrarUsuariosSiHaceFalta":"01_base","guardarUsuario":"01_base","eliminarUsuario":"01_base","alternarActivo":"01_base","login":"01_base","logout":"01_base","restaurarSesion":"01_base","getUsuarioActual":"01_base","isAutenticado":"01_base","getRolActual":"01_base","setRolActual":"01_base","overridesUsuario":"01_base","PERMISOS_DISPONIBLES":"01_base","cargarPermisos":"01_base","permisosDeRol":"01_base","tienePermisoGranular":"01_base","guardarPermisoRol":"01_base","guardarTodosLosPermisos":"01_base","materializarPermisosLegacy":"01_base","servidorDisponible":"02_nucleo","llamar":"02_nucleo","apiGuardarProceso":"02_nucleo","apiObtenerProcesos":"02_nucleo","apiEliminarProceso":"02_nucleo","apiObtenerColeccion":"02_nucleo","apiGuardarColeccion":"02_nucleo","estadoServidor":"02_nucleo","normalizarRut":"02_nucleo","cargarClientes":"02_nucleo","buscarCliente":"02_nucleo","guardarCliente":"02_nucleo","eliminarCliente":"02_nucleo","autoconstruirDesdeDocumentos":"02_nucleo","cargarIndicadores":"02_nucleo","indicadores":"02_nucleo","valorUF":"02_nucleo","valorDolar":"02_nucleo","onIndicadoresCambian":"02_nucleo","guardarIndicadores":"02_nucleo","pesosAUF":"02_nucleo","ufAPesos":"02_nucleo","pesosADolar":"02_nucleo","cargarAcreedores":"02_nucleo","guardarAcreedor":"02_nucleo","eliminarAcreedor":"02_nucleo","acreedorPorDefecto":"02_nucleo","ESTADOS_PROCESO":"02_nucleo","TRANSICIONES":"02_nucleo","FECHA_POR_ESTADO":"02_nucleo","ACCIONES_AUTOMATICAS":"02_nucleo","esTransicionValida":"02_nucleo","siguientesEstados":"02_nucleo","GRUPOS":"02_nucleo","contextoDe":"02_nucleo","grupoDeModulo":"02_nucleo","cargarProcesos":"02_nucleo","procesos":"02_nucleo","crearProceso":"02_nucleo","obtenerProcesoPorReferencia":"02_nucleo","obtenerProceso":"02_nucleo","procesosDeCliente":"02_nucleo","transitarProceso":"02_nucleo","registrarEventoProceso":"02_nucleo","registrarEventoGlobal":"02_nucleo","eliminarProceso":"02_nucleo","timelineDeProceso":"02_nucleo","migrarProcesosSiHaceFalta":"02_nucleo","MAESTROS_PV":"02_nucleo","cargarMaestrosPV":"02_nucleo","maestro":"02_nucleo","guardarMaestro":"02_nucleo","agregarAMaestro":"02_nucleo","cargarProveedoresPV":"02_nucleo","proveedoresPV":"02_nucleo","guardarProveedorPV":"02_nucleo","eliminarProveedorPV":"02_nucleo","buscarProveedorPV":"02_nucleo","SLA_SSTT_HORAS":"02_nucleo","ESTADOS_PV":"02_nucleo","TRANSICIONES_PV":"02_nucleo","TIPOS_SOLICITUD":"02_nucleo","CLASIFICACIONES":"02_nucleo","cargarCasos":"02_nucleo","casos":"02_nucleo","validarGarantia":"02_nucleo","slaCaso":"02_nucleo","crearCaso":"02_nucleo","obtenerCaso":"02_nucleo","casosDeCliente":"02_nucleo","transitarCaso":"02_nucleo","actualizarCaso":"02_nucleo","registrarHistorial":"02_nucleo","eliminarCaso":"02_nucleo","indicadoresPV":"02_nucleo","validarGarantiaProveedor":"02_nucleo","registrarCompraRMA":"02_nucleo","derivarAProveedor":"02_nucleo","registrarRetornoProveedor":"02_nucleo","diasEnProveedor":"02_nucleo","agregarEvidencia":"02_nucleo","eliminarEvidencia":"02_nucleo","fundamentoLegalRechazo":"02_nucleo","resolverRechazo":"02_nucleo","cargarConfig":"02_nucleo","estadoSync":"02_nucleo","guardarUrl":"02_nucleo","subirHoja":"02_nucleo","bajarHoja":"02_nucleo","estadoGlobal":"02_nucleo","onEstadoGlobalCambia":"02_nucleo","MODULOS_SYNC":"02_nucleo","subirModulo":"02_nucleo","bajarModulo":"02_nucleo","subirTodo":"02_nucleo","router":"02_nucleo","ejecutarMigraciones":"02_nucleo","asegurarCliente":"03_ui","abrirFichaCliente":"03_ui","abrirDirecciones":"03_ui","resumenDirecciones":"03_ui","cargarPreferencia":"03_ui","abrirConfigColumnas":"03_ui","crearPaginador":"03_ui","crearEstadoFiltros":"03_ui","activo":"03_ui","aplicarFiltros":"03_ui","icono":"03_ui","engancharIconos":"03_ui","montarMenu":"03_ui","dibujarMenu":"03_ui","mostrarLogin":"03_ui","montarSesionHeader":"03_ui","armarDocumento":"03_ui","imprimirDocumento":"03_ui","descargarWord":"03_ui","barraDoc":"03_ui","kpiDoc":"03_ui","exportarExcel":"03_ui","asegurarPendientes":"04a_comun","recalcularItem":"04a_comun","resumenPendientes":"04a_comun","registrarDespachoDePedido":"04a_comun","abrirPendientes":"04a_comun","siguientePaso":"04a_comun","panelSiguientePaso":"04a_comun","pendientesDeRol":"04a_comun","renderSeguimiento":"04a_comun","renderArea":"04b_areas_reportes","renderReportes":"04b_areas_reportes","subir":"05a_comun_catalogo","bajar":"05a_comun_catalogo","KEY_DB":"05a_comun_catalogo","KEY_MODS":"05a_comun_catalogo","esBarcodeValido":"05a_comun_catalogo","cargarCatalogo":"05a_comun_catalogo","productos":"05a_comun_catalogo","getProducto":"05a_comun_catalogo","patchProducto":"05a_comun_catalogo","patchProductosMasivo":"05a_comun_catalogo","agregarProducto":"05a_comun_catalogo","existeCodigo":"05a_comun_catalogo","reemplazarCatalogo":"05a_comun_catalogo","total":"05a_comun_catalogo","MULTA_DEFAULT":"05a_comun_catalogo","configMultas":"05a_comun_catalogo","asegurarCamposPlazo":"05a_comun_catalogo","diasEntre":"05a_comun_catalogo","diasParaVencer":"05a_comun_catalogo","calcularMulta":"05a_comun_catalogo","registrarDespachoPlazo":"05a_comun_catalogo","stockDisponible":"05a_comun_catalogo","ajustarReserva":"05a_comun_catalogo","registrarEvento":"05a_comun_catalogo","promedioEntreEventos":"05a_comun_catalogo","renderCatalogo":"05a_comun_catalogo","renderAsociar":"05b_asociar_escanear","renderEscanear":"05b_asociar_escanear","renderInventario":"05c_inventario","CAMPO_LIBRE":"05d_formatos","CAMPOS":"05d_formatos","BASES_FORMATO":"05d_formatos","camposDe":"05d_formatos","baseSugerida":"05d_formatos","DIMENSIONES_DEFAULT":"05d_formatos","cargarFormatos":"05d_formatos","formatos":"05d_formatos","listaPorProceso":"05d_formatos","getFormato":"05d_formatos","guardarFormato":"05d_formatos","eliminarFormato":"05d_formatos","restaurarFormatosDefault":"05d_formatos","FUENTES":"06_rotulado","PROP_DEFECTO":"06_rotulado","propCampo":"06_rotulado","renderRotulado":"06_rotulado","plantillasRapido":"06_rotulado","guardarPlantillaRapido":"06_rotulado","eliminarPlantillaRapido":"06_rotulado","resolverMarcadores":"06_rotulado","imprimirEtiquetas":"06_rotulado","calcularPesos":"07a_cotizador_ot","estimarCosto":"07a_cotizador_ot","construirUrlOperador":"07a_cotizador_ot","renderCotizador":"07a_cotizador_ot","cargarOTs":"07a_cotizador_ot","cargarConfigsReporte":"07a_cotizador_ot","crearOT":"07a_cotizador_ot","asignarPedidoAOT":"07a_cotizador_ot","renderOT":"07a_cotizador_ot","renderDespachos":"07a_cotizador_ot","agregarFilaDesdeExterno":"07a_cotizador_ot","renderPacking":"07b_packing","agregarDesdeExterno":"07b_packing","renderPedidos":"07c_pedidos","renderPlazos":"07d_logistica_resto","TIPOS_INCIDENCIA":"07d_logistica_resto","asegurarIncidencias":"07d_logistica_resto","abrirModalIncidencia":"07d_logistica_resto","renderIncidencias":"07d_logistica_resto","renderDashLogistica":"07d_logistica_resto","renderLogistica":"07d_logistica_resto","cargarTasas":"08a_cobranza_datos","tasas":"08a_cobranza_datos","guardarTasas":"08a_cobranza_datos","restaurarTasasDefault":"08a_cobranza_datos","getUltimaTasa":"08a_cobranza_datos","getTasaAnualMes":"08a_cobranza_datos","calcularInteresesDetallado":"08a_cobranza_datos","verificarCoberturaTasas":"08a_cobranza_datos","totalesGestion":"08a_cobranza_datos","recalcular":"08a_cobranza_datos","importarTasasDesdeFilas":"08a_cobranza_datos","totalesCobranza":"08a_cobranza_datos","tablaDatosTextoCobranza":"08a_cobranza_datos","textoNivelCobranza":"08a_cobranza_datos","construirCorreoCobranza":"08a_cobranza_datos","urlGmail":"08a_cobranza_datos","construirReporteCobranzaHTML":"08a_cobranza_datos","INCUMPLIMIENTOS":"08a_cobranza_datos","textoFundamentos":"08a_cobranza_datos","textoArgumentosDescargos":"08a_cobranza_datos","CAUSALES_DESCARGOS":"08a_cobranza_datos","cargarPersonalizaciones":"08a_cobranza_datos","getPlantilla":"08a_cobranza_datos","guardarPersonalizada":"08a_cobranza_datos","restaurar":"08a_cobranza_datos","tienePersonalizacion":"08a_cobranza_datos","listaPlantillas":"08a_cobranza_datos","cargarPlantillaDesdeArchivo":"08a_cobranza_datos","renderPlantilla":"08a_cobranza_datos","buildDatosLegal":"08a_cobranza_datos","buildDatosDescargos":"08a_cobranza_datos","abrirDocumento":"08b_cobranza_ui","elegirPlantilla":"08b_cobranza_ui","generarCartaCobranza":"08b_cobranza_ui","generarPropuestaComercial":"08b_cobranza_ui","estado":"08b_cobranza_ui","cargarEstado":"08b_cobranza_ui","guardarEstado":"08b_cobranza_ui","calcVencimiento":"08b_cobranza_ui","calcDiasAtraso":"08b_cobranza_ui","cargarHistorial":"08b_cobranza_ui","guardarEnHistorial":"08b_cobranza_ui","registrarGestion":"08b_cobranza_ui","abrirBitacoraFactura":"08b_cobranza_ui","renderFacturas":"08b_cobranza_ui","renderDocumentos":"08b_cobranza_ui","renderDescargos":"08b_cobranza_ui","renderGestor":"08b_cobranza_ui","renderTasasView":"08b_cobranza_ui","renderCobranza":"08b_cobranza_ui","renderPlanRecuperacion":"08c_plan_recuperacion","KEY":"09a_finanzas","docs":"09a_finanzas","cargar":"09a_finanzas","guardar":"09a_finanzas","push":"09a_finanzas","removeAt":"09a_finanzas","indexOf":"09a_finanzas","calcularVencimientoCC":"09a_finanzas","calcularDiasAtrasoCC":"09a_finanzas","recalcularDocCC":"09a_finanzas","riesgoCC":"09a_finanzas","calcularEstadoAuto":"09a_finanzas","estadoManual":"09a_finanzas","filtrarCC":"09a_finanzas","excelSerialToDate":"09a_finanzas","parsearBitacoraCC":"09a_finanzas","abrirModalCC":"09a_finanzas","abrirBitacora":"09a_finanzas","obsMasiva":"09a_finanzas","mostrarRelaciones":"09a_finanzas","renderFinanzas":"09a_finanzas","correosArea":"09a_finanzas","urlNotificarArea":"09a_finanzas","renderFacturacion":"09a_finanzas","PLANTILLAS_PV":"09c_pvdocs","cargarPlantillasPV":"09c_pvdocs","getPlantillaPV":"09c_pvdocs","guardarPlantillaPV":"09c_pvdocs","restaurarPlantillaPV":"09c_pvdocs","listaPlantillasPV":"09c_pvdocs","renderPlantillaPV":"09c_pvdocs","datosCasoPV":"09c_pvdocs","correoResolucion":"09c_pvdocs","renderPostVenta":"09d_postventa","renderBandejaPV":"09i_pv_vista","cintaPV":"09i_pv_vista","etapaDeCaso":"09i_pv_vista","clasificarCasosPV":"09i_pv_vista","calcularRiesgo":"09b_comercial","renderRiesgo":"09b_comercial","renderNotaVenta":"09b_comercial","renderLicitaciones":"09b_comercial","renderHistorialCliente":"09b_comercial","renderComercial":"09b_comercial","renderClientes":"09e_clientes","contactosDeCliente":"09e_clientes","renderAcreedores":"09g_acreedores","abrirFormAcreedor":"09g_acreedores","renderGestionRMA":"09f_rma_gestion","importarRMA_abrirModal":"09f_rma_gestion","importarRMACompras_Excel":"09f_rma_gestion","importarRMANC_Excel":"09f_rma_gestion","importarRMAStock_Excel":"09f_rma_gestion","buscarUltimaCompraRMA":"09f_rma_gestion","renderDatosMaestros":"10_admin_app","renderUsuarios":"10_admin_app","renderAdmin":"10_admin_app","renderDashboard":"10_admin_app","generarNotificaciones":"10_admin_app","noLeidas":"10_admin_app","marcarTodasLeidas":"10_admin_app","montarCampana":"10_admin_app"};
   var reales = (typeof __X !== 'undefined') ? __X : {};
 
   var porArchivoTodas = {};
