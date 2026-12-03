@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Gestor RD Musico · v20261203-0130</title>
+<title>Gestor RD Musico · v20261203-0200</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -3131,14 +3131,14 @@ const GRUPOS = [
     {
         id: 'postventa', nombre: 'Post Venta', icono: '🛠️',
         opciones: [
-            { nombre: 'Mi bandeja',   icono: '📥', modulo: 'postventa', sub: 'bandeja',    permiso: 'postventa:ver' },
-            { nombre: 'Ingreso a Bodega 5', icono: '📦', modulo: 'postventa', sub: 'ingreso_interno', permiso: 'postventa:crear' },
-            { nombre: 'Nuevo Caso',   icono: '➕', modulo: 'postventa', sub: 'nuevo',      permiso: 'postventa:crear' },
-            { nombre: 'Casos',        icono: '📋', modulo: 'postventa', sub: 'casos',      permiso: 'postventa:ver' },
-            { nombre: 'Serv. Técnico',icono: '🔧', modulo: 'postventa', sub: 'sstt',       permiso: 'postventa:sstt' },
+            { nombre: 'Nuevo Caso', icono: '➕', modulo: 'postventa', sub: 'nuevo', permiso: 'postventa:crear' },
+            { nombre: 'Casos', icono: '📋', modulo: 'postventa', sub: 'casos', permiso: 'postventa:ver' },
+            { nombre: 'Mi Bandeja', icono: '📥', modulo: 'postventa', sub: 'bandeja', permiso: 'postventa:ver' },
+            { nombre: 'Servicio Técnico', icono: '🔧', modulo: 'postventa', sub: 'sstt', permiso: 'postventa:sstt' },
             { nombre: 'Gestión RMA', icono: '📋', modulo: 'postventa', sub: 'gestion_rma', permiso: 'postventa:gestion_rma' },
-            { nombre: 'Proveedores',  icono: '🏭', modulo: 'postventa', sub: 'proveedores',permiso: 'postventa:proveedor' },
-            { nombre: 'Panel',        icono: '📊', modulo: 'postventa', sub: 'dashboard',  permiso: 'postventa:ver' }
+            { nombre: 'Proveedores', icono: '🏭', modulo: 'postventa', sub: 'proveedores', permiso: 'postventa:proveedor' },
+            { nombre: 'Ingreso Bodega 5', icono: '📦', modulo: 'postventa', sub: 'ingreso_interno', permiso: 'postventa:crear' },
+            { nombre: 'Panel', icono: '📊', modulo: 'postventa', sub: 'dashboard', permiso: 'postventa:ver' }
         ]
     },
     {
@@ -22621,17 +22621,17 @@ const { registrarHistorial } = __X;
 const { patchProducto } = __X;
 
 const SUBVISTAS = [
-    { id: 'bandeja', nombre: '📥 Mi bandeja', permiso: 'postventa:ver' },
-    { id: 'ingreso_interno', nombre: '📦 Ingreso a Bodega 5', permiso: 'postventa:crear' },
-    { id: 'dashboard', nombre: 'Panel', permiso: 'postventa:ver' },
-    { id: 'casos', nombre: 'Casos', permiso: 'postventa:ver' },
     { id: 'nuevo', nombre: 'Nuevo Caso', permiso: 'postventa:crear' },
-    { id: 'trazabilidad', nombre: '🧭 Trazabilidad', permiso: 'postventa:ver' },
+    { id: 'casos', nombre: 'Casos', permiso: 'postventa:ver' },
+    { id: 'bandeja', nombre: '📥 Mi Bandeja', permiso: 'postventa:ver' },
     { id: 'sstt', nombre: 'Servicio Técnico', permiso: 'postventa:sstt' },
-    { id: 'rma', nombre: 'RMA', permiso: 'postventa:admin' },
+    { id: 'gestion_rma', nombre: '📋 Gestión RMA', permiso: 'postventa:gestion_rma' },
     { id: 'proveedores', nombre: 'Proveedores', permiso: 'postventa:proveedor' },
-    { id: 'maestros', nombre: 'Configuración', permiso: 'postventa:admin' },
-    { id: 'gestion_rma', nombre: '📋 Gestión RMA', permiso: 'postventa:gestion_rma' }
+    { id: 'ingreso_interno', nombre: '📦 Ingreso Bodega 5', permiso: 'postventa:crear' },
+    { id: 'dashboard', nombre: 'Panel', permiso: 'postventa:ver' },
+    { id: 'trazabilidad', nombre: '🧭 Trazabilidad', permiso: 'postventa:ver' },
+    { id: 'rma', nombre: 'RMA', permiso: 'postventa:admin' },
+    { id: 'maestros', nombre: 'Configuración', permiso: 'postventa:admin' }
 ];
 
 let _sub = 'bandeja';
