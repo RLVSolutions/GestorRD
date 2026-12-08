@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Gestor RD Musico · v20261203-0200</title>
+<title>Gestor RD Musico · v20261207-1900</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -2088,7 +2088,7 @@ const ETIQUETAS_SYNC = {
     rma_compras:'Post Venta · compras RMA', rma_nc:'Post Venta · notas de crédito RMA',
     shopify_pedidos:'Operaciones · pedidos', notasVenta:'Comercial · notas de venta',
     tiposIncidenciaDespacho:'Logística · tipos de incidencia', etiquetaFormatos:'Logística · formatos de etiqueta',
-    plantillasRapido:'Logística · plantillas de rotulado', catalogoBase:'Catálogo de productos'
+    plantillasRapido:'Logística · plantillas de rotulado', pv_proveedores:'Post Venta · proveedores', catalogoBase:'Catálogo de productos'
 };
 function _etiquetaSync(clave){ return ETIQUETAS_SYNC[clave] || clave; }
 
@@ -2109,6 +2109,7 @@ const COLECCIONES_RESTO = {
     tiposIncidenciaDespacho: { claveLocal: 'tiposIncidenciaDespacho', claveNube: 'tiposIncidenciaDespacho', idCampo: null, lapida: false },
     etiquetaFormatos: { claveLocal: 'etiquetaFormatos', claveNube: 'etiquetaFormatos', idCampo: 'id', lapida: true },
     plantillasRapido: { claveLocal: 'plantillas_rapido', claveNube: 'plantillas_rapido', idCampo: 'id', lapida: true },
+    pv_proveedores: { claveLocal: 'pv_proveedores', claveNube: 'pv_proveedores', idCampo: 'id', lapida: true },
     catalogoBase: { claveLocal: 'pos_db', claveNube: 'catalogo', idCampo: null, lapida: false }
 };
 
@@ -3543,17 +3544,29 @@ function agregarAMaestro(clave, valor) {
 }
 
 const KEY_PROV = 'pv_proveedores';
+let _provTodos = [];
 let _proveedores = [];
+
+function _fijarProveedores(lista) {
+    _provTodos = lista || [];
+    _proveedores = _provTodos.filter(function (p) { return !p.eliminado; });
+}
 
 async function cargarProveedoresPV() {
     await store.ready();
-    _proveedores = await store.lista(KEY_PROV);
+    let lista;
+    try {
+        lista = __X.sincronizarColeccionResto ? await __X.sincronizarColeccionResto(KEY_PROV) : await store.lista(KEY_PROV);
+    } catch (e) {
+        lista = await store.lista(KEY_PROV);
+    }
+    _fijarProveedores(lista);
     return _proveedores;
 }
 function proveedoresPV() { return _proveedores; }
 
 async function guardarProveedorPV(datos) {
-    if (!_proveedores.length) _proveedores = await store.lista(KEY_PROV);
+    if (!_provTodos.length) _fijarProveedores(await store.lista(KEY_PROV));
     const id = datos.id || nuevoId('prv-');
     const reg = {
         id,
@@ -3571,15 +3584,26 @@ async function guardarProveedorPV(datos) {
         actualizado: new Date().toISOString()
     };
     if (!reg.nombre) throw new Error('El nombre del proveedor es obligatorio');
-    const i = _proveedores.findIndex(p => p.id === id);
-    if (i >= 0) _proveedores[i] = reg; else _proveedores.push(reg);
-    store.guardarLista(KEY_PROV, _proveedores);
+    const repetido = _proveedores.find(function (p) { return p.id !== id && p.nombre.toLowerCase() === reg.nombre.toLowerCase(); });
+    if (repetido) throw new Error('Ya existe un proveedor con ese nombre');
+    const lista = _provTodos.slice();
+    const i = lista.findIndex(function (p) { return p.id === id; });
+    if (i >= 0) lista[i] = reg; else lista.push(reg);
+    _fijarProveedores(lista);
+    await store.guardarLista(KEY_PROV, lista);
+    if (__X.subirColeccionResto) __X.subirColeccionResto(KEY_PROV);
     return reg;
 }
 
 async function eliminarProveedorPV(id) {
-    _proveedores = _proveedores.filter(p => p.id !== id);
-    store.guardarLista(KEY_PROV, _proveedores);
+    const u = __X.getUsuarioActual ? __X.getUsuarioActual() : null;
+    if (__X.eliminarDeColeccionResto) {
+        await __X.eliminarDeColeccionResto(KEY_PROV, id, u ? u.nombre : '');
+        _fijarProveedores(await store.lista(KEY_PROV));
+        return;
+    }
+    _fijarProveedores(_provTodos.filter(function (p) { return p.id !== id; }));
+    await store.guardarLista(KEY_PROV, _provTodos);
 }
 
 function buscarProveedorPV(nombreOId) {
@@ -4068,12 +4092,13 @@ async function crearCaso(datos, usuario) {
         descripcion: datos.descripcion || '',
         sku: datos.sku || '', serie: datos.serie || '',
         proveedor: datos.proveedor || '',
+        proveedorId: datos.proveedorId || '',
         mesesGarantia: Number(datos.mesesGarantia) || 6,
         clasificacion: '', respSSTT: '', fechaSSTT: ingresoAutomaticoPV() && !interno ? ahora : '', diagnostico: '', fechaDiagnostico: '',
         asignadoA: '', areaActual: interno ? 'gestion_postventa' : (ingresoAutomaticoPV() ? 'servicio_tecnico' : 'ingreso'), resultadoSSTT: '', fechaGestionSSTT: '',
         obsAdmin: '', facturaProveedor: '', fechaResolucion: '',
         rma: {
-            proveedorId: '', facturaCompra: '', fechaCompra: '', ordenCompra: '',
+            proveedorId: datos.proveedorId || '', facturaCompra: '', fechaCompra: '', ordenCompra: '',
             garantiaProveedor: null,
             decision: '',
             numeroRMA: '', fechaEnvio: '', guiaDespacho: '', transportista: '',
@@ -17459,7 +17484,7 @@ async function _aplicarOrganismoDeSeleccion() {
     _d.orgNombre = dd.razon || _d.orgNombre || '';
     _d.orgRut = dd.rut || _d.orgRut || '';
     if (dir) _d.orgDir = dir;
-    if (!_d.facturaMora && sel.length === 1) _d.facturaMora = dd.factura || dd.numero || '';
+    if (!String(_d.facturaMora == null ? '' : _d.facturaMora).trim() && sel.length === 1) _d.facturaMora = String(dd.factura || dd.numero || '');
     _save();
     return { ok: true, cambio: true };
 }
@@ -17475,6 +17500,7 @@ async function renderDescargos(box) {
     }
     await T.cargarTasas();
     _d = await store.get(KEY, {}) || {};
+    if (_d.facturaMora != null && typeof _d.facturaMora !== 'string') _d.facturaMora = String(_d.facturaMora);
     if (!Array.isArray(_d.causales)) _d.causales = [];
     _d.causales = _d.causales.map(c => c === 'faltaReclamo' ? 'tituloEjecutivo' : c).filter((c, i, arr) => arr.indexOf(c) === i);
     _aplicarAcreedor();
@@ -17673,9 +17699,9 @@ function _dibujar(box) {
 }
 
 function _facturaVinculada() {
-    const num = (_d.facturaMora || '').trim();
+    const num = String(_d.facturaMora == null ? '' : _d.facturaMora).trim();
     if (!num) return null;
-    return estado.facturas.find(f => (f.factura || '').trim().toLowerCase() === num.toLowerCase()) || null;
+    return estado.facturas.find(f => String(f.factura == null ? '' : f.factura).trim().toLowerCase() === num.toLowerCase()) || null;
 }
 
 function _textoBitacoraComoAntecedenteDesc(fv) {
@@ -23327,10 +23353,8 @@ function _engancharProveedorSelect(box) {
     });
 }
 function _modalProveedorDesdeSelect(sel, box) {
-    _modalProveedor(null, async () => {
-        await cargarProveedoresPV();
+    _modalProveedor(null, async (recien) => {
         var lista = proveedoresPV() || [];
-        var recien = lista[lista.length - 1];
         sel.innerHTML = '<option value="">(seleccionar)</option>' +
             lista.map(p => '<option value="' + escAttr(p.id) + '" ' + (recien && p.id === recien.id ? 'selected' : '') + '>' + escH(p.nombre) + '</option>').join('') +
             '<option value="__nuevo__">➕ Agregar nuevo proveedor…</option>';
@@ -23895,6 +23919,7 @@ function _formNuevo(box) {
             '<div><label>Modelo</label><input id="nvModelo"></div>' +
             '<div><label>N° de serie</label><input id="nvSerie"></div>' +
             '<div><label>Tipo de solicitud *</label>' + _selectMaestro('tipoSolicitud', 'nvTipo', '') + '</div>' +
+            '<div><label>Proveedor</label>' + _selectMaestroProv('nvProveedor', '') + '</div>' +
         '</div>' +
 
         '<h2 style="margin-top:14px;">Recepción</h2>' +
@@ -24000,6 +24025,8 @@ function _formNuevo(box) {
     g('#nvGuardar').addEventListener('click', () => {
         if (!g('#nvCliente').value.trim()) { g('#nvError').textContent = 'El nombre del cliente es obligatorio.'; return; }
         var u = getUsuarioActual();
+        var provSel = g('#nvProveedor') ? g('#nvProveedor').value : '';
+        var prov = provSel && provSel !== '__nuevo__' ? buscarProveedorPV(provSel) : null;
         crearCaso({
             rut: box.querySelector('#nvRutBusca') ? box.querySelector('#nvRutBusca').value : '',
             cliente: g('#nvCliente').value,
@@ -24014,7 +24041,8 @@ function _formNuevo(box) {
             descripcion: g('#nvDescripcion').value,
             sku: selProd ? selProd.getCodigo() : '',
             serie: g('#nvSerie').value,
-            proveedor: '',
+            proveedor: prov ? prov.nombre : '',
+            proveedorId: prov ? prov.id : '',
             tipoSolicitud: g('#nvTipo').value,
             sucursal: g('#nvSucursal').value,
             estadoEmbalaje: g('#nvEmbalaje').value,
@@ -24901,42 +24929,217 @@ function _editorFlujo(host) {
     pintar();
 }
 
+const ESTADOS_GESTION_PROV = ['en_rma', 'pendiente_proveedor', 'retornado_proveedor'];
+let _provTab = 'lista';
+let _provFiltro = { proveedor: '', estado: 'gestion', criterio: 'envio', desde: '', hasta: '', texto: '' };
+
+function _fechaDia(v) { return v ? String(v).slice(0, 10) : ''; }
+function _fechaCL(v) { var d = _fechaDia(v); return d ? d.split('-').reverse().join('-') : '—'; }
+function _etiquetaEstadoPV(id) { return (ESTADOS_PV[id] || {}).label || id || ''; }
+
+function _filaProv(c) {
+    var r = c.rma || {};
+    var envio = _fechaDia(r.fechaEnvio);
+    var base = envio || _fechaDia(c.fechaCreacion);
+    var dias = base ? Math.max(0, Math.floor((Date.now() - new Date(base + 'T00:00:00').getTime()) / 86400000)) : 0;
+    return {
+        id: c.id, numero: c.numero || '', proveedor: _nombreProvCaso(c) || '(sin proveedor)',
+        producto: [c.sku, c.descripcion || [c.marca, c.modelo].filter(Boolean).join(' ')].filter(Boolean).join(' · '),
+        serie: c.serie || '', cantidad: c.cantidad || 1, cliente: c.cliente || '',
+        estado: c.estado, estadoLabel: _etiquetaEstadoPV(c.estado),
+        rma: r.numeroRMA || '', guia: r.guiaDespacho || '',
+        creacion: _fechaDia(c.fechaCreacion), envio: envio, retorno: _fechaDia(r.fechaRetorno),
+        dias: dias
+    };
+}
+
+function _filasProvBase() {
+    var todos = typeof __X.casosTodos === 'function' ? __X.casosTodos() : casos();
+    return todos.filter(function (c) {
+        return ESTADOS_GESTION_PROV.indexOf(c.estado) !== -1 || (c.rma && (c.rma.proveedorId || c.rma.numeroRMA)) || c.estado === 'cerrado' && c.rma && c.rma.fechaEnvio;
+    }).map(_filaProv);
+}
+
+function _filtrarProv(filas) {
+    var f = _provFiltro;
+    var txt = f.texto.trim().toLowerCase();
+    return filas.filter(function (x) {
+        if (f.proveedor && x.proveedor !== f.proveedor) return false;
+        if (f.estado === 'gestion' && ESTADOS_GESTION_PROV.indexOf(x.estado) === -1) return false;
+        if (f.estado && f.estado !== 'gestion' && f.estado !== 'todos' && x.estado !== f.estado) return false;
+        var fecha = f.criterio === 'creacion' ? x.creacion : f.criterio === 'retorno' ? x.retorno : x.envio;
+        if (f.desde && (!fecha || fecha < f.desde)) return false;
+        if (f.hasta && (!fecha || fecha > f.hasta)) return false;
+        if (txt && [x.numero, x.producto, x.serie, x.cliente, x.rma, x.guia, x.proveedor].join(' ').toLowerCase().indexOf(txt) === -1) return false;
+        return true;
+    }).sort(function (a, b) { return b.dias - a.dias; });
+}
+
+function _resumenProv(filas) {
+    var por = {};
+    filas.forEach(function (x) {
+        var p = por[x.proveedor] || (por[x.proveedor] = { proveedor: x.proveedor, total: 0, unidades: 0, estados: {} });
+        p.total++; p.unidades += Number(x.cantidad) || 1;
+        p.estados[x.estadoLabel] = (p.estados[x.estadoLabel] || 0) + 1;
+    });
+    return Object.keys(por).sort().map(function (k) { return por[k]; });
+}
+
+function _textoRangoProv() {
+    var f = _provFiltro;
+    var crit = { envio: 'fecha de envío', creacion: 'fecha de ingreso', retorno: 'fecha de retorno' }[f.criterio];
+    var est = f.estado === 'gestion' ? 'En gestión con proveedor' : f.estado === 'todos' ? 'Todos los estados' : _etiquetaEstadoPV(f.estado);
+    return 'Estado: ' + est + ' · ' + (f.desde || f.hasta ? crit + ' ' + _fechaCL(f.desde) + ' a ' + _fechaCL(f.hasta) : 'sin rango de fechas') + (f.proveedor ? ' · Proveedor: ' + f.proveedor : '');
+}
+
+function _reporteProv(tipo, fmt, filas) {
+    var fecha = new Date().toLocaleDateString('es-CL');
+    var resumen = _resumenProv(filas);
+    if (fmt === 'excel') {
+        if (typeof XLSX === 'undefined') { toast('Formato no disponible', 'warn'); return; }
+        var wb = XLSX.utils.book_new();
+        if (tipo !== 'resumen') {
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filas.map(function (x) {
+                return { Proveedor: x.proveedor, 'N° caso': x.numero, Producto: x.producto, Serie: x.serie, Cantidad: x.cantidad, Cliente: x.cliente, Estado: x.estadoLabel, 'ID RMA': x.rma, 'Guía despacho': x.guia, Ingreso: _fechaCL(x.creacion), Envío: _fechaCL(x.envio), Retorno: _fechaCL(x.retorno), 'Días': x.dias };
+            })), 'Detalle');
+        }
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumen.map(function (p) {
+            return { Proveedor: p.proveedor, Casos: p.total, Unidades: p.unidades, Estados: Object.keys(p.estados).map(function (k) { return k + ': ' + p.estados[k]; }).join(' · ') };
+        })), 'Resumen');
+        XLSX.writeFile(wb, 'proveedores_gestion_' + new Date().toISOString().slice(0, 10) + '.xlsx');
+        return;
+    }
+    if (!__X.imprimirDocumento) { toast('Formato no disponible', 'warn'); return; }
+    var th = 'style="background:#1e40af;color:#fff;padding:4px;"';
+    var tdS = 'style="padding:3px 5px;"';
+    var tablaResumen = '<h3>Resumen por proveedor</h3><table border="1" style="width:100%;border-collapse:collapse;font-size:10pt;"><thead><tr><th ' + th + '>Proveedor</th><th ' + th + '>Casos</th><th ' + th + '>Unidades</th><th ' + th + '>Estados</th></tr></thead><tbody>' +
+        resumen.map(function (p) {
+            return '<tr><td ' + tdS + '>' + escH(p.proveedor) + '</td><td ' + tdS + '>' + p.total + '</td><td ' + tdS + '>' + p.unidades + '</td><td ' + tdS + '>' + escH(Object.keys(p.estados).map(function (k) { return k + ': ' + p.estados[k]; }).join(' · ')) + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    var tablaDetalle = '';
+    if (tipo !== 'resumen') {
+        tablaDetalle = '<h3 style="margin-top:14pt;">Detalle</h3><table border="1" style="width:100%;border-collapse:collapse;font-size:9pt;"><thead><tr>' +
+            ['Proveedor', 'N°', 'Producto', 'Serie', 'Cant.', 'Estado', 'ID RMA', 'Envío', 'Retorno', 'Días'].map(function (h) { return '<th ' + th + '>' + h + '</th>'; }).join('') +
+            '</tr></thead><tbody>' + filas.map(function (x) {
+                return '<tr><td ' + tdS + '>' + escH(x.proveedor) + '</td><td ' + tdS + '>' + escH(x.numero) + '</td><td ' + tdS + '>' + escH(x.producto) + '</td><td ' + tdS + '>' + escH(x.serie) + '</td><td ' + tdS + '>' + x.cantidad + '</td><td ' + tdS + '>' + escH(x.estadoLabel) + '</td><td ' + tdS + '>' + escH(x.rma || '—') + '</td><td ' + tdS + '>' + _fechaCL(x.envio) + '</td><td ' + tdS + '>' + _fechaCL(x.retorno) + '</td><td ' + tdS + '>' + x.dias + '</td></tr>';
+            }).join('') + '</tbody></table>';
+    }
+    __X.imprimirDocumento({ titulo: 'Gestión con proveedores', contenido:
+        '<h1 style="text-align:center;">Productos en gestión con proveedores</h1>' +
+        '<p style="text-align:center;">' + escH(_textoRangoProv()) + '<br>' + filas.length + ' caso(s) · emitido ' + fecha + '</p>' +
+        tablaResumen + tablaDetalle +
+        '<p style="font-size:9pt;color:#666;margin-top:10pt;">Gestor RD Musico · ' + fecha + '</p>' });
+}
+
+function _provTabs() {
+    return '<div class="tabs tabs-light" style="margin-bottom:10px;">' +
+        '<button class="tab-btn' + (_provTab === 'lista' ? ' active' : '') + '" data-ptab="lista">🏭 Proveedores</button>' +
+        '<button class="tab-btn' + (_provTab === 'gestion' ? ' active' : '') + '" data-ptab="gestion">📦 Productos en gestión</button>' +
+    '</div>';
+}
+
 function _fichaProveedores(box) {
     var pintar = () => {
-        var lista = proveedoresPV() || [];
         box.innerHTML =
         '<div class="page-title"><div><h1>🏭 Proveedores</h1>' +
-        '<div class="page-subtitle">Datos para gestionar envíos de RMA y plazos de garantía</div></div></div>' +
-        '<div class="section"><div class="toolbar">' +
-            '<button class="btn-success btn-sm" id="prvNuevo">➕ Nuevo proveedor</button>' +
-            '<span class="toolbar-right page-subtitle">' + lista.length + ' proveedor(es)</span>' +
-        '</div><div class="table-wrap"><table>' +
-            '<thead><tr><th>Proveedor</th><th>Contacto</th><th>Dirección de envío</th>' +
-            '<th class="cen">Garantía</th><th class="cen">Plazo resp.</th><th></th></tr></thead>' +
-            '<tbody>' + (lista.length ? lista.map(p =>
-                '<tr><td><b>' + escH(p.nombre) + '</b>' + (p.rut ? '<br><small class="page-subtitle">' + escH(p.rut) + '</small>' : '') + '</td>' +
-                '<td>' + escH(p.contacto || '—') + '<br><small class="page-subtitle">' + escH(p.email || '') + ' ' + escH(p.telefono || '') + '</small></td>' +
-                '<td>' + escH([p.direccion, p.comuna, p.ciudad].filter(Boolean).join(', ') || '—') + '</td>' +
-                '<td style="text-align:center;">' + p.mesesGarantia + ' meses</td>' +
-                '<td style="text-align:center;">' + p.plazoRespuestaDias + ' días</td>' +
-                '<td style="text-align:center;white-space:nowrap;">' +
-                    '<button class="btn-icon btn-secondary" data-edit="' + escAttr(p.id) + '">✏️</button>' +
-                    '<button class="btn-icon btn-danger" data-del="' + escAttr(p.id) + '">🗑️</button>' +
-                '</td></tr>').join('') :
-                '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:18px;">Aún no hay proveedores.</td></tr>') + '</tbody>' +
-            '</table></div></div><div id="prvModal"></div>';
-
-        box.querySelector('#prvNuevo').addEventListener('click', () => _modalProveedor(null, pintar, box));
-        box.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => {
-            var p = proveedoresPV().filter(x => x.id === b.dataset.edit)[0];
-            if (p) _modalProveedor(p, pintar, box);
-        }));
-        box.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => {
-            if (!confirm('¿Eliminar este proveedor?')) return;
-            eliminarProveedorPV(b.dataset.del).then(() => { toast('Proveedor eliminado', 'info'); pintar(); });
-        }));
+        '<div class="page-subtitle">Datos para gestionar envíos de RMA y seguimiento de productos en gestión</div></div></div>' +
+        _provTabs() + '<div id="prvCuerpo"></div><div id="prvModal"></div>';
+        box.querySelectorAll('[data-ptab]').forEach(b => b.addEventListener('click', () => { _provTab = b.dataset.ptab; pintar(); }));
+        var cuerpo = box.querySelector('#prvCuerpo');
+        if (_provTab === 'gestion') _provGestion(cuerpo, box, pintar); else _provLista(cuerpo, box, pintar);
     };
     pintar();
+}
+
+function _provLista(cuerpo, box, pintar) {
+    var lista = proveedoresPV() || [];
+    cuerpo.innerHTML =
+    '<div class="section"><div class="toolbar">' +
+        '<button class="btn-success btn-sm" id="prvNuevo">➕ Nuevo proveedor</button>' +
+        '<span class="toolbar-right page-subtitle">' + lista.length + ' proveedor(es)</span>' +
+    '</div><div class="table-wrap"><table>' +
+        '<thead><tr><th>Proveedor</th><th>Contacto</th><th>Dirección de envío</th>' +
+        '<th class="cen">Garantía</th><th class="cen">Plazo resp.</th><th></th></tr></thead>' +
+        '<tbody>' + (lista.length ? lista.map(p =>
+            '<tr><td><b>' + escH(p.nombre) + '</b>' + (p.rut ? '<br><small class="page-subtitle">' + escH(p.rut) + '</small>' : '') + '</td>' +
+            '<td>' + escH(p.contacto || '—') + '<br><small class="page-subtitle">' + escH(p.email || '') + ' ' + escH(p.telefono || '') + '</small></td>' +
+            '<td>' + escH([p.direccion, p.comuna, p.ciudad].filter(Boolean).join(', ') || '—') + '</td>' +
+            '<td style="text-align:center;">' + p.mesesGarantia + ' meses</td>' +
+            '<td style="text-align:center;">' + p.plazoRespuestaDias + ' días</td>' +
+            '<td style="text-align:center;white-space:nowrap;">' +
+                '<button class="btn-icon btn-secondary" data-edit="' + escAttr(p.id) + '">✏️</button>' +
+                '<button class="btn-icon btn-danger" data-del="' + escAttr(p.id) + '">🗑️</button>' +
+            '</td></tr>').join('') :
+            '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:18px;">Aún no hay proveedores.</td></tr>') + '</tbody>' +
+        '</table></div></div>';
+    cuerpo.querySelector('#prvNuevo').addEventListener('click', () => _modalProveedor(null, pintar, box));
+    cuerpo.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => {
+        var p = proveedoresPV().filter(x => x.id === b.dataset.edit)[0];
+        if (p) _modalProveedor(p, pintar, box);
+    }));
+    cuerpo.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => {
+        if (!confirm('¿Eliminar este proveedor?')) return;
+        eliminarProveedorPV(b.dataset.del).then(() => { toast('Proveedor eliminado', 'info'); pintar(); });
+    }));
+}
+
+function _provGestion(cuerpo, box, pintar) {
+    var base = _filasProvBase();
+    var nombres = (proveedoresPV() || []).map(p => p.nombre);
+    base.forEach(x => { if (nombres.indexOf(x.proveedor) === -1) nombres.push(x.proveedor); });
+    nombres.sort();
+    var estadosOpc = [['gestion', 'En gestión con proveedor'], ['todos', 'Todos los estados']].concat(Object.keys(ESTADOS_PV).filter(k => ESTADOS_PV[k].activo !== false).map(k => [k, ESTADOS_PV[k].label]));
+    var opt = (v, t, sel) => '<option value="' + escAttr(v) + '"' + (sel ? ' selected' : '') + '>' + escH(t) + '</option>';
+    cuerpo.innerHTML =
+    '<div class="section">' +
+        '<div class="toolbar">' +
+            '<div class="filter-field"><label>Proveedor</label><select id="pgProv">' + opt('', 'Todos', !_provFiltro.proveedor) + nombres.map(n => opt(n, n, n === _provFiltro.proveedor)).join('') + '</select></div>' +
+            '<div class="filter-field"><label>Estado</label><select id="pgEstado">' + estadosOpc.map(e => opt(e[0], e[1], e[0] === _provFiltro.estado)).join('') + '</select></div>' +
+            '<div class="filter-field"><label>Fecha de</label><select id="pgCrit">' + opt('envio', 'Envío al proveedor', _provFiltro.criterio === 'envio') + opt('creacion', 'Ingreso del caso', _provFiltro.criterio === 'creacion') + opt('retorno', 'Retorno del proveedor', _provFiltro.criterio === 'retorno') + '</select></div>' +
+            '<div class="filter-field"><label>Desde</label><input type="date" id="pgDesde" value="' + escAttr(_provFiltro.desde) + '"></div>' +
+            '<div class="filter-field"><label>Hasta</label><input type="date" id="pgHasta" value="' + escAttr(_provFiltro.hasta) + '"></div>' +
+            '<div class="filter-field"><label>Buscar</label><input id="pgTexto" placeholder="N°, producto, serie, RMA, guía…" value="' + escAttr(_provFiltro.texto) + '" style="min-width:200px;"></div>' +
+            '<button class="btn-outline btn-sm" id="pgLimpiar">Limpiar</button>' +
+        '</div>' +
+        '<div class="toolbar">' +
+            (__X.selectorReporte ? __X.selectorReporte('pgRepTipo', 'pgRepFmt',
+                [{ value: 'detalle', label: 'Detalle + resumen' }, { value: 'resumen', label: 'Solo resumen por proveedor' }],
+                [{ value: 'pdf', label: 'PDF' }, { value: 'excel', label: 'Excel' }], '190px', '90px') : '') +
+            '<span class="toolbar-right page-subtitle" id="pgConteo"></span>' +
+        '</div>' +
+        '<div id="pgKpi" class="kpi-grid"></div>' +
+        '<div class="table-wrap"><table><thead><tr><th>Proveedor</th><th>N° caso</th><th>Producto</th><th class="cen">Cant.</th><th>Estado</th><th>ID RMA / Guía</th><th>Envío</th><th>Retorno</th><th class="cen">Días</th></tr></thead><tbody id="pgCuerpo"></tbody></table></div>' +
+    '</div>';
+    var q = s => cuerpo.querySelector(s);
+    var filas = [];
+    var dibujar = () => {
+        filas = _filtrarProv(base);
+        var res = _resumenProv(filas);
+        q('#pgConteo').textContent = filas.length + ' caso(s) · ' + res.length + ' proveedor(es)';
+        q('#pgKpi').innerHTML = res.slice(0, 6).map(p =>
+            '<div class="kpi"><div class="kpi-label">' + escH(p.proveedor) + '</div><div class="kpi-value">' + p.total + '</div><div class="page-subtitle">' + p.unidades + ' unidad(es)</div></div>').join('');
+        q('#pgCuerpo').innerHTML = filas.length ? filas.map(x =>
+            '<tr><td><b>' + escH(x.proveedor) + '</b></td><td>' + escH(x.numero) + '</td>' +
+            '<td>' + escH(x.producto || '—') + (x.serie ? '<br><small class="page-subtitle">Serie ' + escH(x.serie) + '</small>' : '') + '</td>' +
+            '<td style="text-align:center;">' + x.cantidad + '</td>' +
+            '<td><span class="badge" style="background:' + escAttr((ESTADOS_PV[x.estado] || {}).color || '#64748b') + ';color:#fff;">' + escH(x.estadoLabel) + '</span></td>' +
+            '<td>' + escH(x.rma || '—') + (x.guia ? '<br><small class="page-subtitle">' + escH(x.guia) + '</small>' : '') + '</td>' +
+            '<td>' + _fechaCL(x.envio) + '</td><td>' + _fechaCL(x.retorno) + '</td>' +
+            '<td style="text-align:center;">' + x.dias + '</td></tr>').join('') :
+            '<tr><td colspan="9" style="text-align:center;color:#94a3b8;padding:18px;">No hay productos con estos filtros.</td></tr>';
+    };
+    var leer = () => {
+        _provFiltro = { proveedor: q('#pgProv').value, estado: q('#pgEstado').value, criterio: q('#pgCrit').value, desde: q('#pgDesde').value, hasta: q('#pgHasta').value, texto: q('#pgTexto').value };
+        dibujar();
+    };
+    ['#pgProv', '#pgEstado', '#pgCrit', '#pgDesde', '#pgHasta'].forEach(s => q(s).addEventListener('change', leer));
+    q('#pgTexto').addEventListener('input', leer);
+    q('#pgLimpiar').addEventListener('click', () => {
+        _provFiltro = { proveedor: '', estado: 'gestion', criterio: 'envio', desde: '', hasta: '', texto: '' };
+        pintar();
+    });
+    if (__X.engancharReporte) __X.engancharReporte(box, 'pgRepTipo', 'pgRepFmt', (tipo, fmt) => _reporteProv(tipo, fmt, filas));
+    dibujar();
 }
 
 function _modalProveedor(p, alGuardar, box, alCancelar) {
@@ -24971,10 +25174,10 @@ function _modalProveedor(p, alGuardar, box, alCancelar) {
             comuna: q('#pmComuna').value, ciudad: q('#pmCiudad').value,
             mesesGarantia: q('#pmMeses').value, plazoRespuestaDias: q('#pmPlazo').value,
             observaciones: q('#pmObs').value
-        }).then(() => {
+        }).then(reg => {
             toast('Proveedor guardado', 'success');
             m.cerrar();
-            alGuardar();
+            alGuardar(reg);
         }).catch(e => { q('#pmError').textContent = e.message; });
     });
 }
