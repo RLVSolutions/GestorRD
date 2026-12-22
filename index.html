@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Gestor RD Musico · v20261222-1400</title>
+<title>Gestor RD Musico · v20261222-2000</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -2016,15 +2016,15 @@ async function montarBandejaArea(caja, areaId, opciones) {
             const nota = prompt(devolver ? 'Motivo de la devolución (opcional):' : 'Nota para el área de destino (opcional):');
             if (nota === null) return;
             let n = 0;
+            const nombre = u ? u.nombre : '', movidos = [];
             s.forEach(doc => {
                 const r = devolver
-                    ? devolverDocumento(doc, u ? u.nombre : '', nota)
-                    : derivarDocumento(doc, q('#bdDestino').value, u ? u.nombre : '', nota);
-                if (r.ok) n++;
+                    ? devolverDocumento(doc, nombre, nota)
+                    : derivarDocumento(doc, q('#bdDestino').value, nombre, nota);
+                if (r.ok) { n++; movidos.push(doc); }
             });
-            await __X.store.guardarLista('cuentasCorrientes', todos);
-            try { if (__X.estadoSync && __X.estadoSync().enabled && __X.subirModulo) __X.subirModulo('cuentas_corrientes'); } catch (e) {}
-            __X.toast(n + ' documento(s) ' + (devolver ? 'devueltos' : 'enviados'), 'success');
+            const sync = await __X.sincronizarDerivacionCC(movidos, nombre);
+            __X.toast(n + ' documento(s) ' + (devolver ? 'devueltos' : 'enviados') + (sync.fallos ? ' · ' + sync.fallos + ' pendientes de sincronizar' : ''), sync.fallos ? 'warn' : 'success');
             await pintar();
             if (typeof o.alCambiar === 'function') o.alCambiar();
         };
@@ -14970,11 +14970,21 @@ function getTasaAnualMes(year, month) {
     if (!selected && sorted.length) selected = sorted[0];
     return selected ? selected.cmf1a : 32.68;
 }
-function calcularInteresesDetallado(montoTotal, fechaEmision, diasAtraso) {
+function _vencimientoInteres(fechaEmision, vencimiento) {
+    let iso = __X.fechaISO(vencimiento);
+    if (iso) return new Date(iso + 'T12:00:00');
+    iso = __X.fechaISO(fechaEmision);
+    if (!iso) return null;
+    const d = new Date(iso + 'T12:00:00');
+    d.setDate(d.getDate() + 30);
+    return d;
+}
+/* Los días se cuentan desde el día siguiente al vencimiento, a mediodía, para que coincidan con los días de atraso. */
+function calcularInteresesDetallado(montoTotal, fechaEmision, diasAtraso, vencimiento) {
     if (diasAtraso <= 0) return { total: 0, detalle: [], missingRateMonths: false };
+    const fechaVencimiento = _vencimientoInteres(fechaEmision, vencimiento);
+    if (!fechaVencimiento) return { total: 0, detalle: [], missingRateMonths: false };
     const montoNeto = montoTotal / 1.19;
-    const fechaVencimiento = new Date(fechaEmision);
-    fechaVencimiento.setDate(fechaVencimiento.getDate() + 30);
     const hoy = new Date();
     let currentDate = new Date(fechaVencimiento);
     currentDate.setDate(currentDate.getDate() + 1);
@@ -14984,9 +14994,9 @@ function calcularInteresesDetallado(montoTotal, fechaEmision, diasAtraso) {
     while (currentDate <= hoy) {
         const year = currentDate.getFullYear();
         const month = currentDate.getMonth() + 1;
-        const endOfMonth = new Date(year, month, 0);
+        const endOfMonth = new Date(year, month, 0, 12);
         const finPeriodo = endOfMonth < hoy ? endOfMonth : hoy;
-        const diasEnMes = Math.max(0, Math.floor((finPeriodo - currentDate) / 86400000) + 1);
+        const diasEnMes = Math.max(0, Math.floor((finPeriodo - currentDate + 7200000) / 86400000) + 1);
         if (diasEnMes > 0) {
             const tasaAnual = getTasaAnualMes(year, month);
             const exacta = _tasas.some(t => t.year === year && t.month === month);
@@ -14996,17 +15006,17 @@ function calcularInteresesDetallado(montoTotal, fechaEmision, diasAtraso) {
             totalInteres += interesMes;
             detalleMensual.push({ year, month, dias: diasEnMes, tasa: tasaAnual, interes: interesMes, exacta });
         }
-        currentDate = new Date(year, month, 1);
+        currentDate = new Date(year, month, 1, 12);
     }
-    return { total: totalInteres, detalle: detalleMensual, missingRateMonths };
+    return { total: totalInteres
+, detalle: detalleMensual, missingRateMonths };
 }
 function verificarCoberturaTasas(facturas) {
     if (!_tasas.length) return { ok: false, msg: 'No hay tasas CMF cargadas. Importe un archivo Excel con tasas históricas.' };
     const fechasRequeridas = new Set();
     facturas.forEach(f => {
-        if (!f.fechaEmision) return;
-        const vencimiento = new Date(f.fechaEmision);
-        vencimiento.setDate(vencimiento.getDate() + 30);
+        const vencimiento = _vencimientoInteres(f.fechaEmision, f.vencimiento);
+        if (!vencimiento || saldoBaseFactura(f) <= 0) return;
         let current = new Date(vencimiento);
         current.setDate(current.getDate() + 1);
         const hoy = new Date();
@@ -15043,7 +15053,7 @@ function recalcular(facturas) {
     facturas.forEach(f => {
         const base = saldoBaseFactura(f);
         if (base <= 0 || !(f.diasAtraso > 0)) { f.interesTotal = 0; f.detalleInteres = []; return; }
-        const r = calcularInteresesDetallado(base, f.fechaEmision, f.diasAtraso);
+        const r = calcularInteresesDetallado(base, f.fechaEmision, f.diasAtraso, f.vencimiento);
         f.interesTotal = r.total;
         f.detalleInteres = r.detalle;
     });
@@ -15102,7 +15112,7 @@ function totalesCobranza(sel) {
 
     let monto = 0, interes = 0;
     sel.forEach(f => {
-        monto   += Number(f.montoTotal)   || 0;
+        monto   += __X.saldoBaseFactura(f);
         interes += Number(f.interesTotal) || 0;
     });
     const neto     = monto / 1.19;
@@ -15116,7 +15126,7 @@ function tablaDatosTextoCobranza(sel) {
     const razon = sel[0]?.razon || '(sin razón social)';
     let txt = 'RUT: ' + rut + '\nRAZÓN SOCIAL: ' + razon + '\n\nDOCUMENTOS PENDIENTES:\n';
     sel.forEach(f => {
-        txt += '• Orden N° ' + (f.orden || '—') + ' | Factura N° ' + (f.factura || '—') + ' | Vence ' + (f.vencimiento || '—') + ' | Monto ' + formatCLP(f.montoTotal) + ' | Mora ' + (f.diasAtraso || 0) + ' días | UF ' + (f.uf || 0) + ' | Intereses ' + formatCLP(f.interesTotal || 0) + '\n';
+        txt += '• Orden N° ' + (f.orden || '—') + ' | Factura N° ' + (f.factura || '—') + ' | Vence ' + (f.vencimiento || '—') + ' | Saldo ' + formatCLP(__X.saldoBaseFactura(f)) + ' | Mora ' + (f.diasAtraso || 0) + ' días | UF ' + (f.uf || 0) + ' | Intereses ' + formatCLP(f.interesTotal || 0) + '\n';
     });
     txt += '\nCapital (Neto): ' + formatCLP(t.neto) + '\nTotal (IVA): ' + formatCLP(t.monto) + '\nIntereses: ' + formatCLP(t.interes) + '\nComisión recuperación (1%): ' + formatCLP(t.comision) + '\nTOTAL A PAGAR: ' + formatCLP(t.total);
     return txt;
@@ -15158,7 +15168,7 @@ function construirReporteCobranzaHTML(sel, tipo) {
     const fecha = new Date().toLocaleDateString('es-CL');
     let filas = '';
     sel.forEach(f => {
-        filas += '<tr><td>' + (f.orden || '—') + '</td><td>' + (f.factura || '—') + '</td><td>' + (f.fechaEmision || '—') + '</td><td>' + (f.vencimiento || '—') + '</td><td style="text-align:center;">' + (f.diasAtraso || 0) + '</td><td style="text-align:right;">' + formatCLP(f.montoTotal || f.monto || 0) + '</td><td style="text-align:right;">' + formatCLP(f.interesTotal || 0) + '</td></tr>';
+        filas += '<tr><td>' + (f.orden || '—') + '</td><td>' + (f.factura || '—') + '</td><td>' + (f.fechaEmision || '—') + '</td><td>' + (f.vencimiento || '—') + '</td><td style="text-align:center;">' + (f.diasAtraso || 0) + '</td><td style="text-align:right;">' + formatCLP(__X.saldoBaseFactura(f)) + '</td><td style="text-align:right;">' + formatCLP(f.interesTotal || 0) + '</td></tr>';
     });
     const tabla = '<table border="1" style="width:100%;border-collapse:collapse;font-size:10pt;"><thead><tr><th>Orden</th><th>Documento</th><th>Emisión</th><th>Vencimiento</th><th>Mora</th><th>Capital</th><th>Intereses</th></tr></thead><tbody>' + filas + '</tbody></table>';
     const cab = '<p><strong>RUT:</strong> ' + rut + '<br><strong>Razón Social:</strong> ' + razon + '<br><strong>Fecha:</strong> ' + fecha + '</p>';
@@ -15417,7 +15427,7 @@ function buildDatosLegal(input) {
     const p = input.prov || {}, d = input.deudor || {};
 
     const facturas = (input.facturas || []).map(f => Object.assign({}, f, {
-        montoTotal: f.montoTotal != null ? f.montoTotal : (f.monto || 0)
+        montoTotal: __X.saldoBaseFactura({ saldo: f.saldo, montoTotal: f.montoTotal != null ? f.montoTotal : (f.monto || 0) })
     }));
     let totalF = 0, totalI = 0;
     const tablaRows = facturas.map(f => {
@@ -15427,7 +15437,7 @@ function buildDatosLegal(input) {
     const comision = totalF * 0.01;
     const totalDeuda = totalF + totalI + comision;
     const tasaCMF = (input.tasaCMF != null) ? input.tasaCMF : getUltimaTasa();
-    const tablaHtml = '<table border="1" style="width:100%;border-collapse:collapse;font-size:11pt;"><thead><tr style="background:#1e40af;color:white;"><th>Orden</th><th>Factura</th><th>Emisión</th><th>Vencimiento</th><th>Días mora</th><th>Monto (IVA)</th><th>Intereses</th></tr></thead><tbody>' + tablaRows + '</tbody></table>';
+    const tablaHtml = '<table border="1" style="width:100%;border-collapse:collapse;font-size:11pt;"><thead><tr style="background:#1e40af;color:white;"><th>Orden</th><th>Factura</th><th>Emisión</th><th>Vencimiento</th><th>Días mora</th><th>Saldo (IVA)</th><th>Intereses</th></tr></thead><tbody>' + tablaRows + '</tbody></table>';
     const listaFacturas = 'DOCUMENTOS PENDIENTES:<br>' + facturas.map(f =>
         '• Factura N° ' + (f.factura || '—') + ' | Vence ' + (f.vencimiento || '—') +
         ' | Monto ' + formatCLP(f.montoTotal) + ' | Mora ' + (f.diasAtraso || 0) + ' días' +
@@ -15657,43 +15667,9 @@ async function cargarEstado() {
         estado.facturas = Array.isArray(s.facturas) ? s.facturas : [];
     }
     try {
-        const docsCC = await __X.store.lista('cuentasCorrientes');
-        const nr = v => String(v || '').toLowerCase().replace(/[^0-9k]/g, '');
-        const mapaCC = {};
-        (docsCC || []).forEach(d => { if (d._eliminado === true) return; mapaCC[String(d.factura || d.numero || '').trim() + '|' + nr(d.rut)] = d; });
-        (estado.facturas || []).forEach(f => {
-            const d = mapaCC[String(f.factura || f.numero || '').trim() + '|' + nr(f.rut)];
-            if (!d) return;
-            const sal = Math.max(0, Number(d.saldo != null ? d.saldo : (d.monto || 0)) || 0);
-            f.saldo = sal;
-            if (d.monto != null) f.montoTotal = Number(d.monto) || f.montoTotal;
-            if (d.vencimiento) f.vencimiento = d.vencimiento;
-            if (d.fechaEmision) f.fechaEmision = d.fechaEmision;
-            f.asignadoA = d.asignadoA || '';
-            f.diasAtraso = sal > 0 ? (d.vencimiento ? calcDiasAtraso(d.vencimiento) : (d.diasAtraso || 0)) : 0;
-            if (sal <= 0) { f.interesTotal = 0; f.detalleInteres = []; }
-        });
-        const derivados = (docsCC || []).filter(d => d.asignadoA === 'cobranza' && d._eliminado !== true);
-        const nums = new Set((estado.facturas || []).map(f => f.numero || f.factura));
-        derivados.forEach(d => {
-            const num = d.factura || d.numero;
-            if (!num || nums.has(num)) return;
-            estado.facturas.push({
-                orden: num, factura: num, numero: num,
-                rut: d.rut || '', razon: d.razon || '',
-                fechaEmision: d.fechaEmision || '',
-                plazoVenc: d.plazoVenc || 30,
-                montoTotal: d.monto || d.montoTotal || 0,
-                saldo: Math.max(0, Number(d.saldo != null ? d.saldo : (d.monto || d.montoTotal || 0)) || 0),
-                vencimiento: d.vencimiento || '',
-                interesTotal: (Number(d.saldo) || 0) > 0 ? (d.interesTotal || 0) : 0,
-                diasAtraso: (Number(d.saldo) || 0) > 0 ? (d.vencimiento ? calcDiasAtraso(d.vencimiento) : (d.diasAtraso || 0)) : 0,
-                seleccionado: false, bitacora: __X.normalizarBitacora ? __X.normalizarBitacora(d.bitacora) : (d.bitacora || []),
-                enGestion: false, origenCC: true
-            });
-            nums.add(num);
-        });
-    } catch(e) {  }
+        if (!__X.docs().length && !__X.historicos().length) await __X.cargar();
+        __X.sincronizarCobranza();
+    } catch(e) { console.error('Cobranza: no se pudo actualizar desde Cuentas Corrientes —', e); }
     return estado;
 }
 function guardarEstado() { store.set(KEY, estado); }
@@ -15744,12 +15720,12 @@ __X.estado = estado; __X.cargarEstado = cargarEstado; __X.guardarEstado = guarda
 })();
 
 (function(){
-const { escH, toast } = __X;
+const { escH, escAttr, toast } = __X;
 const { guardarEstado } = __X;
 
 function _maestroDe(f) {
-    const maestros = __X.docs ? __X.docs() : [];
-    return maestros.find(function(d){ return d !== f && ((f.id && d.id === f.id) || (String(d.rut||'') === String(f.rut||'') && String(d.factura||d.numero||'') === String(f.factura||f.numero||''))); }) || null;
+    const m = __X.maestroCC ? __X.maestroCC(f, false) : null;
+    return m === f ? null : m;
 }
 function _claveBit(b) { return String(b.creadoEn || '') + '|' + String(b.fecha || '').slice(0, 10) + '|' + String(b.texto || '').trim(); }
 function unirBitacoraMaestra(f) {
@@ -15815,33 +15791,27 @@ async function eliminarEntradaBitacora(f, indice) {
     }
     return true;
 }
+/* Quita documentos de Cobranza: sin saldo van al histórico; con saldo vuelven a Cuentas Corrientes. */
 async function retirarDeCobranza(lista) {
     const est = __X.estado;
     const nombre = _nombreUsuarioCob();
-    let archivados = 0, devueltos = 0, soloCobranza = 0;
-    const subir = [];
-    (lista || []).slice().forEach(function(f){
-        const i = est.facturas.indexOf(f);
-        if (i >= 0) est.facturas.splice(i, 1);
+    const quitar = new Set(lista || []);
+    const archivar = [], devolver = [];
+    let soloCobranza = 0;
+    quitar.forEach(function(f){
+        if (__X.unirBitacoraMaestra) __X.unirBitacoraMaestra(f);
         const real = _maestroDe(f);
         if (!real) { soloCobranza++; return; }
-        const saldo = Number(real.saldo != null ? real.saldo : real.monto) || 0;
-        if (real.asignadoA === 'cobranza') { __X.derivarDocumento(real, 'cuentas', nombre, 'Retirado de Cobranza'); devueltos++; }
-        if (saldo <= 0 && __X.archivarSiSaldoCero && __X.archivarSiSaldoCero(real, nombre, 'Retirado de Cobranza con saldo cero')) archivados++;
-        subir.push(real);
+        if (__X.esHistoricoCC(real)) return;
+        if (real.asignadoA === 'cobranza') { __X.derivarDocumento(real, 'cuentas', nombre, 'Retirado de Cobranza', true); devolver.push(real); }
+        if (__X.esSaldoCeroCC(real) && __X.pasarAHistorico(real, 'Retirado de Cobranza con saldo cero', nombre)) archivar.push(real);
     });
-    if (__X.guardar) __X.guardar();
-    if (__X.guardarEstado) __X.guardarEstado();
-    if (__X.fusionarCamposCC) {
-        await Promise.all(subir.map(function(d){
-            return Promise.resolve(__X.fusionarCamposCC(d, {
-                asignadoA: d.asignadoA || '', rutaAreas: d.rutaAreas || [], derivaciones: d.derivaciones || [],
-                fechaAsignacion: d.fechaAsignacion || '', historico: d.historico === true,
-                fechaHistorico: d.fechaHistorico || '', motivoHistorico: d.motivoHistorico || '', bitacora: d.bitacora || []
-            }, nombre)).catch(function(){ return null; });
-        }));
-    }
-    return { archivados: archivados, devueltos: devueltos, soloCobranza: soloCobranza };
+    est.facturas = est.facturas.filter(function(f){ return !quitar.has(f); });
+    const devueltos = devolver.filter(function(d){ return archivar.indexOf(d) < 0; });
+    __X.guardar();
+    __X.guardarEstado();
+    const r = await Promise.all([__X.subirHistoricoCC(archivar, nombre), __X.sincronizarDerivacionCC(devueltos, nombre)]);
+    return { archivados: archivar.length, devueltos: devueltos.length, soloCobranza: soloCobranza, fallos: r.reduce(function(s, x){ return s + ((x && x.fallos) || 0); }, 0) };
 }
 __X.eliminarEntradaBitacora = eliminarEntradaBitacora;
 __X.retirarDeCobranza = retirarDeCobranza;
@@ -15852,16 +15822,23 @@ async function registrarGestion(facturas, texto, fechaGestion, proxGestion) {
     const fecha = fechaGestion || new Date().toISOString().split('T')[0];
     const u = __X.getUsuarioActual ? __X.getUsuarioActual() : null;
     const usuario = u ? u.nombre : '';
-    const maestros = __X.docs ? __X.docs() : [];
     const pendientes = [];
     (facturas || []).forEach(function(f) {
-        const real = maestros.find(function(d){ return (f.id && d.id === f.id) || (String(d.rut||'') === String(f.rut||'') && String(d.factura||d.numero||'') === String(f.factura||f.numero||'')); });
+        const real = __X.maestroCC ? __X.maestroCC(f, false) : null;
         const destino = real || f;
-        destino.bitacora = destino.bitacora || [];
-        destino.bitacora.push({ fecha: fecha, texto: texto, usuario: usuario, creadoEn: new Date().toISOString() });
-        if (proxGestion) destino.proxGestion = proxGestion;
-        if (real && f !== real) { f.bitacora = destino.bitacora; if (proxGestion) f.proxGestion = proxGestion; }
-        if (real && __X.fusionarCamposCC) pendientes.push(__X.fusionarCamposCC(real, { bitacora: real.bitacora, proxGestion: real.proxGestion || '' }, usuario));
+        const entrada = { fecha: fecha, texto: texto, usuario: usuario, creadoEn: new Date().toISOString() };
+        const anotar = function() {
+            destino.bitacora = (destino.bitacora || []).concat([entrada]);
+            if (proxGestion !== undefined) destino.proxGestion = proxGestion;
+            if (f !== destino) { f.bitacora = destino.bitacora.slice(); if (proxGestion !== undefined) f.proxGestion = proxGestion; }
+        };
+        anotar();
+        if (!real || !__X.fusionarCamposCC) return;
+        const campos = function() { return { bitacora: real.bitacora, proxGestion: real.proxGestion || '' }; };
+        pendientes.push(Promise.resolve(__X.fusionarCamposCC(real, campos(), usuario)).then(function(r) {
+            if (r && r.masReciente) { anotar(); return __X.fusionarCamposCC(real, campos(), usuario); }
+            return r;
+        }).then(function(r) { if (!r || r.ok === false) real._pendienteSync = true; }));
     });
     if (__X.guardar) __X.guardar();
     guardarEstado();
@@ -15942,6 +15919,7 @@ function abrirBitacoraFactura(f, host, onChange) {
                 <div class="filter-bar" style="margin-top:10px;">
                     <div class="filter-field"><label>Fecha</label><input type="date" id="bfFecha" value="${new Date().toISOString().split('T')[0]}"></div>
                     <div class="filter-field" style="flex:1;min-width:200px;"><label>Observación</label><input id="bfTexto" placeholder="Gestión realizada..."></div>
+                    <div class="filter-field"><label>Próxima gestión</label><input type="date" id="bfProx" value="${escAttr(__X.fechaISO(f.proxGestion) || '')}"></div>
                     <div class="filter-field" style="justify-content:flex-end;"><label style="visibility:hidden">.</label><button class="btn-success btn-sm" id="bfAdd">Guardar</button></div>
                 </div>
                 <div id="bfLista" style="margin-top:8px;"></div>
@@ -15958,8 +15936,8 @@ function abrirBitacoraFactura(f, host, onChange) {
         q('#bfX').addEventListener('click', cerrar);
         q('#bfCerrar').addEventListener('click', cerrar);
         q('#bfAdd').addEventListener('click', () => {
-            const texto = q('#bfTexto').value.trim(); if (!texto) return;
-            registrarGestion([f], texto, q('#bfFecha').value || new Date().toISOString().split('T')[0]).then(function(){ if (onChange) onChange(); dibujar(); });
+            const texto = q('#bfTexto').value.trim(); if (!texto) { toast('Escribe la observación de la gestión', 'warn'); return; }
+            registrarGestion([f], texto, q('#bfFecha').value || new Date().toISOString().split('T')[0], q('#bfProx').value).then(function(){ if (onChange) onChange(); dibujar(); });
         });
         const el = q('#bfLista');
         if (!lista.length) { el.innerHTML = '<p style="font-size:12px;color:#94a3b8;padding:8px;">Sin gestiones registradas.</p>'; return; }
@@ -16017,6 +15995,8 @@ const GETTERS = {
     dias: f => String(f.diasAtraso || 0),
     uf: f => String(f.uf || 0),
     monto: f => formatCLP(f.montoTotal || 0),
+    base: f => formatCLP(__X.saldoBaseFactura(f)),
+    gestion: f => __X.fechaCL(f.proxGestion) || '',
     interes: f => formatCLP(f.interesTotal || 0),
     saldo: f => formatCLP(__X.saldoFactura(f))
 };
@@ -16025,9 +16005,10 @@ async function renderFacturas(box) {
     try { if (typeof _cargarClientes === 'function') await _cargarClientes(); } catch (e) {}
     await T.cargarTasas();
     {
-        let bd = box.querySelector('#cobBandeja');
-        if (!bd) { bd = document.createElement('div'); bd.id = 'cobBandeja'; box.prepend(bd); }
-        if (__X.montarBandejaArea) await __X.montarBandejaArea(bd, 'cobranza');
+        if (__X.cargarAreasDerivacion) await __X.cargarAreasDerivacion();
+        if (Date.now() - __X.ultimaCargaCC() > 15000) await __X.cargar();
+        const pend = __X.historicos().filter(d => d._pendienteSync === true);
+        if (pend.length) __X.subirHistoricoCC(pend, __X.getUsuarioActual() ? __X.getUsuarioActual().nombre : '');
     }
     if (!_pagCob) _pagCob = await crearPaginador('pag_cobranza');
     _acreedores = await cargarAcreedores();
@@ -16036,7 +16017,7 @@ async function renderFacturas(box) {
 
 function _dibujar(box) {
     const p = estado.proveedor, d = estado.deudor;
-    const htmlEnvio = __X.selectorEnvio('cobDestino', '', { ancho: '150px' });
+    const htmlEnvio = __X.selectorEnvio('cobDestino', '', { ancho: '150px', excluir: ['cuentas', 'cobranza'] });
 
     box.innerHTML = `
     <div class="page-title-bar">
@@ -16053,7 +16034,8 @@ function _dibujar(box) {
             <button class="btn-outline btn-sm" id="fPegar">📋 Pegar</button>
             <button class="btn-outline btn-sm" id="fExcel">📂 Importar</button>
             <span class="sep"></span>
-            <button class="btn-primary btn-sm" id="btnRecalcularCob">🔄 Recalcular cartera</button>
+            <button class="btn-success btn-sm" id="btnCandidatosCob" title="Muestra los documentos vencidos que siguen en Cuentas Corrientes para elegir cuáles traer a Cobranza">➕ Traer vencidos</button>
+            <button class="btn-primary btn-sm" id="btnRecalcularCob" title="Lee la nube y recalcula saldos, días de atraso, intereses, UF y riesgo. Los documentos sin saldo pasan al histórico.">🔄 Recalcular cartera</button>
             <span class="sep"></span>
             ${htmlEnvio}
             <button class="btn-primary btn-sm" id="btnDerivarCob">➡️ Enviar</button>
@@ -16067,6 +16049,7 @@ function _dibujar(box) {
     </div>
 
     <div class="section">
+        <div class="kpi-grid" id="cobResumen" style="margin-bottom:10px;"></div>
         <div id="warnRut"></div>
         <!-- Indicador de selección (homologado con la grilla de Legal, §22 -->
         <div id="cobBanner" class="info" style="margin-bottom:8px;"></div>
@@ -16075,6 +16058,7 @@ function _dibujar(box) {
             <div class="filter-field"><label>RUT</label><input id="cobFilRut" placeholder="Buscar RUT..."></div>
             <div class="filter-field"><label>Factura</label><input id="cobFilFact" placeholder="N° factura..."></div>
             <div class="filter-field"><label>Estado</label><select id="cobFilEst"><option value="">Todos</option><option>Vigente</option><option>Vencida</option><option>Pagada</option></select></div>
+            <div class="filter-field"><label>Gestión</label><select id="cobFilGes"><option value="">Todas</option><option value="sin">Sin gestión</option><option value="hoy">Para hoy o atrasada</option><option value="prog">Programada</option></select></div>
             <div class="filter-field"><label>Días atraso ≥</label><input id="cobFilDias" type="number" style="width:80px;"></div>
             <div class="filter-field"><label>Días atraso ≤</label><input id="cobFilDiasMax" type="number" style="width:80px;"></div>
             <div class="filter-field"><label>Ordenar por</label><select id="cobFilOrden"><option value="">Por defecto</option><option value="cliente">Cliente (RUT)</option><option value="fecha">Fecha emisión</option><option value="dias">Días de atraso</option></select></div>
@@ -16083,7 +16067,7 @@ function _dibujar(box) {
         <div class="table-wrap grid-scroll"><table>
             <thead><tr><th><input type="checkbox" id="fAll"></th><th>Orden${I.icono('orden')}</th><th>Factura${I.icono('factura')}</th><th>RUT${I.icono('rut')}</th><th>Razón${I.icono('razon')}</th>
             <th>Emisión${I.icono('fechaEmision')}</th><th>Vencim.${I.icono('vencimiento')}</th><th>Días${I.icono('dias')}</th><th>Riesgo</th><th>UF${I.icono('uf')}</th>
-            <th>Monto (IVA)${I.icono('monto')}</th><th>Intereses${I.icono('interes')}</th><th>Saldo${I.icono('saldo')}</th><th>Acciones</th></tr></thead>
+            <th>Monto (IVA)${I.icono('monto')}</th><th>Saldo${I.icono('base')}</th><th>Intereses${I.icono('interes')}</th><th>Saldo + int.${I.icono('saldo')}</th><th>Próx. gestión${I.icono('gestion')}</th><th>Acciones</th></tr></thead>
             <tbody id="fBody"></tbody>
         </table></div>
         <div id="cobPaginador"></div>
@@ -16108,7 +16092,7 @@ function _dibujar(box) {
             <span class="erp-acciones-pie-titulo">ACCIONES Y REPORTES</span>
             <button class="btn-outline btn-sm" id="btnPendientesCob">📝 Pendientes</button><button class="btn-outline btn-sm" id="btnInformeGestion">📊 Informe de gestión</button><div id="infGestionHost"></div>
             <button class="btn-email btn-sm" id="genCorreo">📧 Generar correo y PDF</button>
-            <button class="btn-danger btn-sm" id="btnLimpiar">🗑️ Limpiar</button>
+            <button class="btn-danger btn-sm" id="btnLimpiar" title="Retira todos los documentos de Cobranza">🗑️ Vaciar Cobranza</button>
             <span class="sep"></span>
             ${__X.selectorReporte('cobDocTipo', 'cobDocFormato', [
                 { value: 'carta',       label: 'Carta de cobranza' },
@@ -16145,9 +16129,16 @@ function _dibujar(box) {
         const el = box.querySelector(sel);
         if (el) el.addEventListener('change', function () { if (_pagCob) _pagCob.reset(); _refrescar(box); });
     });
-    if (gB('#btnRecalcularCob')) gB('#btnRecalcularCob').addEventListener('click', () => {
-        toast('Intereses y UF recalculados', 'success'); _refrescar(box);
+    if (gB('#cobFilGes')) gB('#cobFilGes').addEventListener('change', () => { if (_pagCob) _pagCob.reset(); _refrescar(box); });
+    if (gB('#btnRecalcularCob')) gB('#btnRecalcularCob').addEventListener('click', async e => {
+        const b = e.currentTarget, txt = b.textContent;
+        b.disabled = true; b.textContent = '⏳ Recalculando…';
+        try { __X.avisarRecalculo(await __X.recalcularCarteraCompleta()); }
+        catch (err) { toast('No se pudo recalcular: ' + (err && err.message || err), 'error', 7000); }
+        b.disabled = false; b.textContent = txt;
+        if (box.isConnected) _refrescar(box);
     });
+    if (gB('#btnCandidatosCob')) gB('#btnCandidatosCob').addEventListener('click', () => __X.abrirCandidatosCobranza(() => _refrescar(box)));
 
     g('#acrSel').addEventListener('change', async e => {
         if (e.target.value === '__nuevo__') {
@@ -16191,8 +16182,7 @@ function _dibujar(box) {
     g('#fPegar').addEventListener('click', () => _pegar(box));
     g('#fExcel').addEventListener('click', () => _importarExcel(box));
     g('#fAll').addEventListener('change', e => {
-        const visibles = I.aplicarFiltros(estado.facturas, _colf, GETTERS);
-        visibles.forEach(f => f.seleccionado = e.target.checked);
+        _visiblesCob.forEach(f => f.seleccionado = e.target.checked);
         guardarEstado(); _refrescar(box);
     });
     g('#btnLimpiarSelCob').addEventListener('click', () => {
@@ -16200,27 +16190,42 @@ function _dibujar(box) {
         guardarEstado(); toast('Selección limpiada', 'info'); _refrescar(box);
     });
     g('#btnRetirarSelCob').addEventListener('click', async () => {
-        const sel = estado.facturas.filter(f => f.seleccionado);
+        const sel = _seleccionadas();
         if (!sel.length) { toast('Selecciona los documentos a retirar', 'error'); return; }
-        const conSaldo = sel.filter(f => __X.saldoFactura(f) > 0).length;
-        if (!confirm('Se retirarán ' + sel.length + ' documento(s) de Cobranza' + (conSaldo ? ' (' + conSaldo + ' con saldo pendiente volverán a Cuentas Corrientes)' : '') + '. ¿Continuar?')) return;
+        const conSaldo = sel.filter(f => __X.saldoBaseFactura(f) > 0);
+        const sinCC = sel.filter(f => !__X.maestroCC(f, false)).length;
+        const ocultos = sel.filter(f => _visiblesCob.indexOf(f) < 0).length;
+        const rAC = await __X.confirmarAccionCritica({
+            titulo: 'Retirar documentos de Cobranza',
+            entidad: sel.length + ' documento(s) seleccionado(s)' + (ocultos ? ' — ' + ocultos + ' no se ven con el filtro actual' : ''),
+            detalles: sel.slice(0, 8).map(f => (f.factura || 's/n') + ' · ' + (f.razon || f.rut || '') + ' · saldo ' + formatCLP(__X.saldoBaseFactura(f))).concat(sel.length > 8 ? ['… y ' + (sel.length - 8) + ' más'] : []),
+            consecuencias: [
+                conSaldo.length ? conSaldo.length + ' con saldo (' + formatCLP(conSaldo.reduce((s, f) => s + __X.saldoBaseFactura(f), 0)) + ') vuelven a Cuentas Corrientes.' : '',
+                sel.length - conSaldo.length ? (sel.length - conSaldo.length) + ' sin saldo pasan al histórico.' : '',
+                sinCC ? sinCC + ' no existen en Cuentas Corrientes: se quitan de esta lista sin dejar copia.' : '',
+                'La bitácora se conserva en el documento de Cuentas Corrientes.'
+            ].filter(Boolean),
+            textoConfirmar: 'Retirar'
+        });
+        if (!rAC.ok) return;
         const r = await __X.retirarDeCobranza(sel);
-        toast(sel.length + ' retirado(s)' + (r.archivados ? ' · ' + r.archivados + ' al histórico' : ''), 'success');
+        toast([r.devueltos ? r.devueltos + ' devuelto(s) a Cuentas Corrientes' : '', r.archivados ? r.archivados + ' al histórico' : '', r.soloCobranza ? r.soloCobranza + ' quitado(s) de la lista' : '', r.fallos ? r.fallos + ' pendiente(s) de sincronizar' : ''].filter(Boolean).join(' · ') || 'Documentos retirados', r.fallos ? 'warn' : 'success', 6000);
         _refrescar(box);
     });
     g('#btnRetirarCeroCob').addEventListener('click', async () => {
-        const ceros = estado.facturas.filter(f => __X.saldoFactura(f) <= 0);
-        if (!ceros.length) { toast('No hay documentos con saldo cero en Cobranza', 'info'); return; }
-        if (!confirm('Se retirarán ' + ceros.length + ' documento(s) con saldo cero y pasarán al histórico. ¿Continuar?')) return;
-        const r = await __X.retirarDeCobranza(ceros);
-        toast(ceros.length + ' documento(s) con saldo cero retirados' + (r.archivados ? ' · ' + r.archivados + ' al histórico' : ''), 'success');
+        const c = __X.actualizarCobranza();
+        const resto = estado.facturas.filter(f => __X.enBandejaCobranza(f) && __X.saldoBaseFactura(f) <= 0);
+        if (!resto.length) { if (!c.archivados && !c.devueltos) toast('No hay documentos con saldo cero en Cobranza', 'info'); _refrescar(box); return; }
+        if (!confirm(resto.length + ' documento(s) con saldo cero no están en Cuentas Corrientes: se quitarán de esta lista. ¿Continuar?')) { _refrescar(box); return; }
+        await __X.retirarDeCobranza(resto);
+        toast(resto.length + ' documento(s) con saldo cero retirados', 'success');
         _refrescar(box);
     });
     g('#btnRecalcular').addEventListener('click', () => { toast('Intereses y UF recalculados', 'success'); _refrescar(box); });
     g('#genCorreo').addEventListener('click', () => _correo(box));
 
     engancharReporte(box, 'cobDocTipo', 'cobDocFormato', (tipo, formato) => {
-        const sel = (estado.facturas || []).filter(x => x.seleccionado);
+        const sel = _seleccionadas();
         if (!sel.length) { toast('Marca las facturas a incluir', 'error'); return; }
         const titulo = { carta: 'Carta de cobranza', anexo: 'Anexo de intereses',
                          detalle: 'Detalle de facturas', liquidacion: 'Liquidación' }[tipo] || 'Documento';
@@ -16277,6 +16282,7 @@ g('#btnLimpiar').addEventListener('click', () => _limpiar(box));
             cop.derivaciones = m.derivaciones;
             cop.fechaAsignacion = m.fechaAsignacion;
             cop.seleccionado = false;
+            cop.origenCC = true;
             m.interesTotal = cop.interesTotal || 0;
             m.uf = cop.uf || 0;
             maestros.push(m);
@@ -16318,6 +16324,7 @@ g('#btnLimpiar').addEventListener('click', () => _limpiar(box));
                 cop.derivaciones = m.derivaciones;
                 cop.fechaAsignacion = m.fechaAsignacion;
                 cop.seleccionado = false;
+                cop.origenCC = true;
                 maestros.push(m);
             }
         });
@@ -16335,7 +16342,7 @@ g('#btnLimpiar').addEventListener('click', () => _limpiar(box));
     _refrescar(box);
 }
 
-function _seleccionadas(){ return estado.facturas.filter(f => f.seleccionado); }
+function _seleccionadas(){ return estado.facturas.filter(f => f.seleccionado && __X.enBandejaCobranza(f)); }
 
 function _claveFactura(f) {
     const bruto = String(f.factura || f.numero || '').trim();
@@ -16416,19 +16423,36 @@ function _sincronizarDeudor(box) {
     if (_selDeudor) _selDeudor.set(estado.deudor.rut);
 }
 
+let _visiblesCob = [];
+function _resumenCob(box) {
+    const el = box.querySelector('#cobResumen'); if (!el) return;
+    const l = estado.facturas.filter(__X.enBandejaCobranza), hoy = _hoyCob();
+    const sin = l.filter(__X.sinGestionCobranza).length, venc = l.filter(f => f.proxGestion && f.proxGestion <= hoy).length;
+    const k = (t, v, ges, color) => `<div class="kpi"${ges ? ` data-ges="${ges}" style="cursor:pointer;" title="Ver solo estos documentos"` : ''}><div class="kpi-label">${t}</div><div class="kpi-value" style="font-size:1.1rem;${color ? 'color:' + color + ';' : ''}">${v}</div></div>`;
+    el.innerHTML = k('Documentos', l.length) + k('Clientes', new Set(l.map(f => String(f.rut || '').replace(/[^0-9kK]/g, '').toUpperCase()).filter(Boolean)).size)
+        + k('Saldo en cobranza', formatCLP(l.reduce((s, f) => s + __X.saldoBaseFactura(f), 0))) + k('Intereses', formatCLP(l.reduce((s, f) => s + (Number(f.interesTotal) || 0), 0)))
+        + k('Sin gestión', sin, 'sin', sin ? '#d97706' : '') + k('Gestiones para hoy o atrasadas', venc, 'hoy', venc ? '#dc2626' : '');
+    el.querySelectorAll('[data-ges]').forEach(b => b.addEventListener('click', () => {
+        const s = box.querySelector('#cobFilGes'); s.value = s.value === b.dataset.ges ? '' : b.dataset.ges;
+        if (_pagCob) _pagCob.reset(); _refrescar(box);
+    }));
+    const bc = box.querySelector('#btnCandidatosCob');
+    if (bc) { const n = __X.candidatosCobranza().length; bc.textContent = '➕ Traer vencidos' + (n ? ' (' + n + ')' : ''); }
+}
+function _hoyCob() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+
 function _refrescar(box) {
+    __X.actualizarCobranza();
     if (__X.unirBitacorasCobranza) __X.unirBitacorasCobranza(estado);
-    const ufValor = valorUF();
-    estado.facturas.forEach(f => {
-        f.vencimiento = f.vencimiento || calcVencimiento(f.fechaEmision);
-        f.diasAtraso = calcDiasAtraso(f.vencimiento);
-        f.uf = Number(((f.montoTotal || 0) / 1.19 / ufValor).toFixed(2));
-    });
-    T.recalcular(estado.facturas);
-    guardarEstado();
+    __X.calcularInteresesCobranza();
+    _resumenCob(box);
 
     const _gcob = id => box.querySelector(id);
-    let _datosBase = estado.facturas.filter(f => !f.asignadoA || f.asignadoA === 'cobranza');
+    let _datosBase = estado.facturas.filter(__X.enBandejaCobranza);
+    const _cfGes = _gcob('#cobFilGes')?.value||'';
+    if (_cfGes === 'sin') _datosBase = _datosBase.filter(__X.sinGestionCobranza);
+    else if (_cfGes === 'hoy') _datosBase = _datosBase.filter(f => f.proxGestion && f.proxGestion <= _hoyCob());
+    else if (_cfGes === 'prog') _datosBase = _datosBase.filter(f => f.proxGestion && f.proxGestion > _hoyCob());
     const _cfRut  = (_gcob('#cobFilRut')?.value||'').toLowerCase();
     const _cfFact = (_gcob('#cobFilFact')?.value||'').toLowerCase();
     const _cfDias = parseInt(_gcob('#cobFilDias')?.value||'0')||0;
@@ -16455,12 +16479,16 @@ function _refrescar(box) {
     const _cfOrd2 = _gcob('#cobFilOrden2')?.value||'';
     if(_cfOrd) _datosBase.sort((a,b)=>{ const r1=_compararCob(a,b,_cfOrd); return r1!==0||!_cfOrd2 ? r1 : _compararCob(a,b,_cfOrd2); });
     let datos = I.aplicarFiltros(_datosBase, _colf, GETTERS);
+    _visiblesCob = datos.slice();
+    const _fAll = _gcob('#fAll');
+    if (_fAll) _fAll.checked = datos.length > 0 && datos.every(f => f.seleccionado);
 
     const _bannerCob = box.querySelector('#cobBanner');
     if (_bannerCob) {
-        const _selCob = estado.facturas.filter(f => f.seleccionado);
+        const _selCob = _seleccionadas();
+        const _ocul = _selCob.filter(f => datos.indexOf(f) < 0).length;
         _bannerCob.innerHTML = _selCob.length
-            ? _selCob.length + ' documento(s) seleccionado(s).'
+            ? _selCob.length + ' documento(s) seleccionado(s) · saldo ' + formatCLP(_selCob.reduce((s, f) => s + __X.saldoBaseFactura(f), 0)) + (_ocul ? ' · <b>' + _ocul + ' no se ven con el filtro actual</b>' : '')
             : '';
     }
     const tbody = box.querySelector('#fBody');
@@ -16469,7 +16497,7 @@ function _refrescar(box) {
         datos = _pagCob.aplicar(datos);
         _pagCob.render(box.querySelector('#cobPaginador'), totalFilas, () => _refrescar(box));
     }
-    tbody.innerHTML = totalFilas ? '' : '<tr><td colspan="13" style="text-align:center;color:#94a3b8;padding:16px;">Sin facturas</td></tr>';
+    tbody.innerHTML = totalFilas ? '' : '<tr><td colspan="16" style="text-align:center;color:#94a3b8;padding:16px;">Sin facturas</td></tr>';
     datos.forEach(f => {
         const idx = estado.facturas.indexOf(f);
         const tr = document.createElement('tr');
@@ -16482,18 +16510,18 @@ function _refrescar(box) {
             <td style="text-align:center;">${(() => { const r = __X.claseRiesgoDeDoc ? __X.claseRiesgoDeDoc({rut:f.rut}) : null; return r ? `<span class="badge" style="background:${r.color};color:#fff;">${r.clase}</span>` : '—'; })()}</td>
             <td style="text-align:right">${f.uf || 0}</td>
             <td style="text-align:right">${formatCLP(f.montoTotal)}</td>
+            <td style="text-align:right"><b>${formatCLP(__X.saldoBaseFactura(f))}</b></td>
             <td style="text-align:right">${formatCLP(f.interesTotal || 0)}</td>
             <td style="text-align:right">${formatCLP(__X.saldoFactura(f))}</td>
+            <td style="text-align:center">${f.proxGestion ? `<span class="badge ${f.proxGestion <= _hoyCob() ? 'badge-red' : 'badge-blue'}">${escH(__X.fechaCL(f.proxGestion))}</span>` : '—'}</td>
             <td class="erp-acciones-celda"><button class="btn-icon btn-primary" data-bit="${idx}" title="Bitácora de gestiones">📋${(f.bitacora || []).length ? `<sup>${f.bitacora.length}</sup>` : ''}</button><button class="btn-icon btn-success btnPagoCob" title="Registrar pago"${tienePermisoGranular(getRolActual(), 'cobranza:registrar_pago') ? '' : ' disabled style="visibility:hidden"'}>💵</button><button class="btn-icon btn-secondary" data-edit="${idx}" title="Editar documento">✏️</button><button class="btn-icon btn-outline btnCto" title="${_nContactos(f.rut) ? _nContactos(f.rut) + ' contacto(s) registrados' : 'Sin contactos registrados'}">&#128269;${_nContactos(f.rut) ? `<sup>${_nContactos(f.rut)}</sup>` : ''}</button><button class="btn-icon btn-success" data-mail="${idx}" title="Enviar correo por este documento">✉️</button><button class="btn-danger btn-icon" data-del="${idx}" title="Eliminar documento">✕</button></td>`;
         tr.querySelector('.fChk').addEventListener('change', e => { f.seleccionado = e.target.checked; guardarEstado(); _refrescar(box); _sincronizarDeudor(box); });
         tr.querySelector('[data-bit]').addEventListener('click', () => abrirBitacoraFactura(f, box.querySelector('#facModal'), () => _refrescar(box)));
         var btnPagoCob = tr.querySelector('.btnPagoCob');
         if (btnPagoCob) btnPagoCob.addEventListener('click', function() {
 
-            var docReal = (__X.docs ? __X.docs() : []).find(function(d) {
-                return (f.id && d.id === f.id) || (d.factura === f.factura && d.rut === f.rut);
-            });
-            if (!docReal) { toast('No se encontró el documento en Cuentas Corrientes', 'error'); return; }
+            var docReal = __X.maestroCC(f, false);
+            if (!docReal || __X.esHistoricoCC(docReal)) { toast('No se encontró el documento vigente en Cuentas Corrientes', 'error'); return; }
             __X.registrarMovimientoCC(docReal, box.querySelector('#facModal'), function() { _refrescar(box); });
         });
         var btnMail = tr.querySelector('[data-mail]');
@@ -16504,8 +16532,8 @@ function _refrescar(box) {
         });
         tr.querySelector('[data-edit]').addEventListener('click', () => _editarFactura(f, box));
         tr.querySelector('[data-del]').addEventListener('click', async () => {
-            const sal = __X.saldoFactura(f);
-            const msg = sal > 0 ? 'El documento tiene saldo pendiente. Se retirará de Cobranza y volverá a Cuentas Corrientes. ¿Continuar?' : 'Documento sin saldo: se retirará de Cobranza y pasará al histórico. ¿Continuar?';
+            const msg = !__X.maestroCC(f, false) ? 'El documento no existe en Cuentas Corrientes: se quitará de esta lista. ¿Continuar?'
+                : 'El documento se retirará de Cobranza y volverá a Cuentas Corrientes. ¿Continuar?';
             if (!confirm(msg)) return;
             const r = await __X.retirarDeCobranza([f]);
             toast(r.archivados ? 'Documento enviado al histórico' : 'Documento retirado de Cobranza', 'success');
@@ -16796,10 +16824,21 @@ function _exportarWord(box) {
     _refrescar(box);
 }
 
-function _limpiar(box) {
-    if (!confirm('¿Vaciar todas las facturas de Cobranza? Esta acción no se puede deshacer.')) return;
-    estado.facturas = [];
-    guardarEstado(); _refrescar(box); toast('Cobranza limpiada', 'info');
+async function _limpiar(box) {
+    const lista = estado.facturas.filter(__X.enBandejaCobranza);
+    if (!lista.length) { toast('Cobranza ya está vacía', 'info'); return; }
+    const sinCC = lista.filter(f => !__X.maestroCC(f, false)).length;
+    const rAC = await __X.confirmarAccionCritica({
+        titulo: 'Vaciar Cobranza',
+        entidad: lista.length + ' documento(s) · ' + formatCLP(lista.reduce((s, f) => s + __X.saldoBaseFactura(f), 0)),
+        consecuencias: ['Los documentos con saldo vuelven a Cuentas Corrientes para todo el equipo.', 'Los que no tienen saldo pasan al histórico.',
+            sinCC ? sinCC + ' no existen en Cuentas Corrientes y se eliminan de esta lista.' : ''].filter(Boolean),
+        textoConfirmar: 'Vaciar'
+    });
+    if (!rAC.ok) return;
+    const r = await __X.retirarDeCobranza(lista);
+    _refrescar(box);
+    toast('Cobranza vaciada: ' + r.devueltos + ' a Cuentas Corrientes · ' + r.archivados + ' al histórico' + (r.fallos ? ' · ' + r.fallos + ' pendientes de sincronizar' : ''), r.fallos ? 'warn' : 'success', 7000);
 }
 
 function _anexo(box) {
@@ -16823,6 +16862,12 @@ function _anexo(box) {
 
 function _editarFactura(f, box) {
     const host = box.querySelector('#facModal');
+    const maestro = __X.maestroCC(f, false);
+    if (maestro && !__X.esHistoricoCC(maestro)) {
+        if (!tienePermisoGranular(getRolActual(), 'finanzas:ver')) { toast('Este documento se edita en Cuentas Corrientes y tu rol no tiene acceso', 'warn', 5000); return; }
+        __X.abrirModalCC(maestro, host, () => _refrescar(box));
+        return;
+    }
     host.innerHTML = `
     <div class="modal open"><div class="modal-panel">
         <div class="modal-header"><h3>✏️ Editar documento ${escH(f.factura || 's/n')}</h3><button class="modal-close" id="efX">✕</button></div>
@@ -18647,6 +18692,9 @@ const { llamar, llamarLento, servidorDisponible } = __X;
 const KEY = 'cuentasCorrientes';
 let _docs = [];
 let _hist = [];
+let _cargadoEn = 0;
+function ultimaCargaCC(){ return _cargadoEn; }
+__X.ultimaCargaCC = ultimaCargaCC;
 
 function docs(){ return _docs; }
 function historicos(){ return _hist; }
@@ -18819,6 +18867,7 @@ async function cargar(){
         try { recalcularDocCC(d); }
         catch(e) { console.error('recalcularDocCC fallo para', d && d.id, e.message); }
     });
+    if (!_ultimoErrorSyncCC) _cargadoEn = Date.now();
     return _docs;
 }
 function guardar(){ store.guardarLista(KEY, _docs.concat(_hist)); }
@@ -18845,6 +18894,7 @@ function pasarAHistorico(d, motivo, usuario){
     d.fechaHistorico = ahora;
     d.motivoHistorico = motivo || '';
     d.actualizado = ahora;
+    d._pendienteSync = true;
     (d.bitacora = d.bitacora || []).push({ fecha: ahora.slice(0, 10), texto: 'Pasó a histórico' + (motivo ? ': ' + motivo : '') + (usuario ? ' (usuario: ' + usuario + ')' : '') });
     _hist.push(d);
     return true;
@@ -18857,6 +18907,7 @@ function reactivarHistorico(d, motivo, usuario){
     d.historico = false;
     d.motivoHistorico = '';
     d.actualizado = ahora;
+    d._pendienteSync = true;
     (d.bitacora = d.bitacora || []).push({ fecha: ahora.slice(0, 10), texto: 'Reactivado desde histórico' + (motivo ? ': ' + motivo : '') + (usuario ? ' (usuario: ' + usuario + ')' : '') });
     _docs.push(d);
     return true;
@@ -18873,9 +18924,39 @@ function archivarSiSaldoCero(d, usuario, motivo){
     if (ok) guardar();
     return ok;
 }
+/* Sube cierres y reactivaciones. Lo que la nube no confirme queda pendiente, para que no reaparezca al recargar. */
 async function subirHistoricoCC(lista, usuario){
-    if (!lista || !lista.length || !__X.fusionarCamposCC) return;
-    await Promise.all(lista.map(function(d){ return __X.fusionarCamposCC(d, d, usuario).catch(function(){}); }));
+    const META = ['historico', 'fechaHistorico', 'motivoHistorico', 'asignadoA', 'rutaAreas', 'derivaciones', 'fechaAsignacion'];
+    let fallos = 0;
+    await _porLotes(lista || [], async function(d){
+        const meta = {}, eraCero = _saldoCeroCC(d), bit = (d.bitacora || []).slice();
+        META.forEach(function(c){ if (d[c] !== undefined) meta[c] = d[c]; });
+        let r = null;
+        try {
+            r = await fusionarCamposCC(d, Object.assign({}, d), usuario);
+            if (r && r.masReciente) {
+                if (esHistoricoCC(d) === esHistoricoCC(meta)) r = { ok: true };
+                else if (esHistoricoCC(meta) && eraCero && !_saldoCeroCC(d)) r = { ok: true };
+                else {
+                    const vistos = {};
+                    (d.bitacora || []).forEach(function(b){ vistos[b.fecha + '|' + b.texto] = true; });
+                    meta.bitacora = (d.bitacora || []).concat(bit.filter(function(b){ return !vistos[b.fecha + '|' + b.texto]; }));
+                    Object.assign(d, meta);
+                    r = await fusionarCamposCC(d, meta, usuario);
+                }
+            }
+        } catch(e) { r = null; }
+        if (!r || r.ok === false) d._pendienteSync = true;
+        if (!r || r.ok === false || r.offline) fallos++;
+    });
+    if (lista && lista.length) { reubicarCC(); guardar(); }
+    return { fallos: fallos };
+}
+async function _porLotes(lista, fn, onAvance){
+    let i = 0, n = 0;
+    await Promise.all(Array.from({ length: Math.min(4, lista.length) }, async function(){
+        while (i < lista.length) { await fn(lista[i++]); n++; if (onAvance) onAvance(n, lista.length); }
+    }));
 }
 function push(d){ if(!d.id) d.id = _nuevoIdCC(); _docs.push(d); }
 function removeAt(i){ _docs.splice(i, 1); }
@@ -18888,7 +18969,8 @@ function maestroCC(doc, crear){
     const num = String(doc.factura || doc.numero || '').trim();
     const rk = _nrkCC(doc.rut);
     const hallar = function(lista){ return lista.find(function(d){ return d !== doc && ((doc.id && d.id === doc.id) || (num && String(d.factura || d.numero || '').trim() === num && _nrkCC(d.rut) === rk)); }); };
-    const m = hallar(_docs) || hallar(_hist);
+    const porId = doc.ccId ? _docs.concat(_hist).find(function(d){ return d.id === doc.ccId; }) : null;
+    const m = porId || hallar(_docs) || hallar(_hist);
     if(m || !crear || !num) return m || null;
     const monto = Number(doc.montoTotal != null ? doc.montoTotal : doc.monto) || 0;
     const n = {
@@ -18906,7 +18988,7 @@ function maestroCC(doc, crear){
 async function sincronizarDerivacionCC(lista, usuario){
     const campos = function(d){ return { asignadoA: d.asignadoA || '', rutaAreas: (d.rutaAreas || []).slice(), derivaciones: (d.derivaciones || []).slice(), fechaAsignacion: d.fechaAsignacion || '' }; };
     let fallos = 0;
-    for (const d of (lista || [])) {
+    await _porLotes((lista || []).slice(), async function(d) {
         const c = campos(d);
         let r = null;
         try { r = await fusionarCamposCC(d, c, usuario); } catch(e) { r = null; }
@@ -18914,8 +18996,9 @@ async function sincronizarDerivacionCC(lista, usuario){
             Object.assign(d, c);
             try { r = await fusionarCamposCC(d, c, usuario); } catch(e) { r = null; }
         }
-        if (!r || r.ok === false) fallos++;
-    }
+        if (!r || r.ok === false) d._pendienteSync = true;
+        if (!r || r.ok === false || r.offline) fallos++;
+    });
     guardar();
     return { fallos: fallos };
 }
@@ -18979,7 +19062,9 @@ async function fusionarCamposCC(doc, campos, usuario, _reintentoCompleto){
                 return fusionarCamposCC(doc, Object.assign({}, doc, campos), usuario, true);
             }
             toast('Alguien mas ya habia actualizado este documento; se muestran los datos mas recientes', 'warn', 7000);
-            Object.assign(doc, actual); doc._pendienteSync = false; recalcularDocCC(doc); guardar();
+            Object.assign(doc, actual); doc._pendienteSync = false; recalcularDocCC(doc);
+            if ((esHistoricoCC(doc) && _docs.indexOf(doc) >= 0) || (!esHistoricoCC(doc) && _hist.indexOf(doc) >= 0)) reubicarCC();
+            guardar();
             return { ok:false, masReciente:true };
         }
         if (r && r.inexistente && !_reintentoCompleto) {
@@ -19039,39 +19124,38 @@ function recalcularDocCC(d){
     return d;
 }
 
+/* Vencidos con saldo que siguen en Cuentas Corrientes, con la misma regla que valida el envío. */
 function candidatosCobranza(){
     return docs().filter(function(d){
-        return d._eliminado !== true && (d.saldo || 0) > 0 && (d.diasAtraso || 0) > 0 && !d.asignadoA;
+        return d._eliminado !== true && d.tipoDoc !== 'NC' && (!d.asignadoA || d.asignadoA === 'cuentas') && !__X.motivoNoCobrable(d);
     });
 }
 
-async function traspasarACobranza(lista, usuario){
-    const resultado = { enviados: 0, omitidos: 0, conflictos: 0 };
-    for (let i = 0; i < lista.length; i++) {
-        const doc = lista[i];
-        if (i > 0 && i % 10 === 0) toast('Enviando a Cobranza… ' + i + ' de ' + lista.length, 'info', 2500);
-        let valorAnterior = doc.asignadoA || '';
-        const r = __X.derivarDocumento(doc, 'cobranza', usuario, 'Traspaso automático: vencido con saldo pendiente');
-        if (!r.ok) { resultado.omitidos++; continue; }
-        let rc = await cambiarEstadoCC(doc, 'asignadoA', doc.asignadoA, usuario, valorAnterior);
-        if (rc && rc.conflicto && rc.actual) {
-            const nube = rc.actual.asignadoA || '';
-            if (nube === 'cobranza') { resultado.enviados++; continue; }
-            if (nube === 'cuentas') {
-                const r2 = __X.derivarDocumento(doc, 'cobranza', usuario, 'Traspaso automático: vencido con saldo pendiente');
-                if (r2.ok) rc = await cambiarEstadoCC(doc, 'asignadoA', doc.asignadoA, usuario, 'cuentas');
-            }
+async function traspasarACobranza(lista, usuario, onAvance){
+    const res = { enviados: 0, omitidos: 0, conflictos: 0, pendientes: 0, errores: [] };
+    const CAMPOS = ['asignadoA', 'rutaAreas', 'derivaciones', 'fechaAsignacion'];
+    const omitir = function(d, motivo, conflicto){ res.omitidos++; if (conflicto) res.conflictos++; res.errores.push((d.factura || d.numero || '') + ': ' + motivo); };
+    await _porLotes((lista || []).slice(), async function(d){
+        for (let intento = 0; intento < 2; intento++) {
+            if (d.asignadoA === 'cobranza') { res.enviados++; return; }
+            if (esHistoricoCC(d) || (d.asignadoA && d.asignadoA !== 'cuentas')) { omitir(d, 'otro equipo ya lo movió', true); return; }
+            const previo = {};
+            CAMPOS.forEach(function(c){ previo[c] = Array.isArray(d[c]) ? d[c].slice() : (d[c] || ''); });
+            const der = __X.derivarDocumento(d, 'cobranza', usuario, 'Vencido con saldo pendiente');
+            if (!der.ok) { omitir(d, der.error); return; }
+            const campos = {};
+            CAMPOS.forEach(function(c){ campos[c] = d[c]; });
+            const r = await fusionarCamposCC(d, campos, usuario);
+            if (r && r.ok) { res.enviados++; if (r.offline) res.pendientes++; return; }
+            if (r && r.masReciente) continue;
+            Object.assign(d, previo);
+            omitir(d, 'la nube no lo aceptó');
+            return;
         }
-        if (rc && rc.ok === false) {
-            resultado.omitidos++;
-            if (rc.conflicto) resultado.conflictos++;
-            continue;
-        }
-        await fusionarCamposCC(doc, Object.assign({}, doc), usuario);
-        resultado.enviados++;
-    }
+        omitir(d, 'otro equipo lo estaba modificando', true);
+    }, onAvance);
     guardar();
-    return resultado;
+    return res;
 }
 function riesgoCC(d){
     let p = 0;
@@ -19151,6 +19235,7 @@ __X.pasarAHistorico = pasarAHistorico;
 __X.reactivarHistorico = reactivarHistorico;
 __X.archivarSaldoCero = archivarSaldoCero;
 __X.archivarSiSaldoCero = archivarSiSaldoCero;
+__X.esSaldoCeroCC = _saldoCeroCC;
 __X.subirHistoricoCC = subirHistoricoCC;
 __X.cargar = cargar;
 __X.guardar = guardar;
@@ -20464,21 +20549,11 @@ function _dibujar(){
         toast(`${r.creados} cliente(s) nuevo(s), ${r.enriquecidos} completado(s). Base: ${r.total}.`, 'success', 5000);
     });
     _bind('#btnRecalcularCartera', async () => {
-        const docs = CC.docs();
-        if (!docs.length) { toast('No hay documentos en cuentas corrientes para clasificar', 'warn'); return; }
-        const extras = {};
-        docs.forEach(dd => {
-            const r = normalizarRut ? normalizarRut(dd.rut) : dd.rut;
-            if (!r) return;
-            extras[r] = extras[r] || { multas: 0, accionesCGR: 0, enCobranza: 0, reclamados: 0 };
-            if (Number(dd.multa) > 0) extras[r].multas++;
-            if (dd.reclamoCGR) extras[r].accionesCGR++;
-            if (dd.enCobranza) extras[r].enCobranza++;
-            if (/reclamad/i.test(dd.estadoSII || '')) extras[r].reclamados++;
-        });
-        const lista = await clasificarCartera(docs, extras);
-        await __X.cargarCacheRiesgo();
-        toast(`${lista.length} cliente(s) reclasificados`, 'success');
+        const b = g('#btnRecalcularCartera'), txt = b.textContent;
+        b.disabled = true; b.textContent = '⏳ Recalculando…';
+        try { __X.avisarRecalculo(await __X.recalcularCarteraCompleta()); }
+        finally { b.disabled = false; b.textContent = txt; }
+        if (!b.isConnected) return;
         _tabla();
         await _revisarCandidatosCobranza();
     });
@@ -20496,17 +20571,15 @@ _bind('#btnDerivar', async () => { try {
         const nota = prompt('Nota para el área de destino (opcional):');
         if(nota === null) return;
         let n = 0, omitidos = 0;
-        const bloqueados = [];
+        const bloqueados = [], movidos = [];
         const usuarioDeriv = u ? u.nombre : '';
         sel.forEach(doc => {
-            const valorAnterior = doc.asignadoA || 'cuentas';
             const r = derivarDocumento(doc, destinoId, usuarioDeriv, nota);
-            if (r.ok) {
-                n++;
-                if (__X.cambiarEstadoCC) __X.cambiarEstadoCC(doc, 'asignadoA', doc.asignadoA, usuarioDeriv, valorAnterior);
-            } else { omitidos++; if (r.bloqueado) bloqueados.push(r.error); }
+            if (r.ok) { n++; movidos.push(doc); }
+            else { omitidos++; if (r.bloqueado) bloqueados.push(r.error); }
         });
-        CC.guardar();
+        const sync = await __X.sincronizarDerivacionCC(movidos, usuarioDeriv);
+        if (sync.fallos) toast(sync.fallos + ' documento(s) quedaron pendientes de sincronizar', 'warn', 7000);
         toast(n + ' documento(s) enviados a ' + areaPorId(destinoId).label +
             (omitidos ? ' · ' + omitidos + ' no se enviaron' + (bloqueados.length ? ': ' + bloqueados[0] + (bloqueados.length > 1 ? ' (y ' + (bloqueados.length - 1) + ' más)' : '') : ' (ya estaban ahí)') : ''), omitidos ? 'warn' : 'success', 7000);
         _tabla();
@@ -20520,16 +20593,11 @@ _bind('#btnDerivar', async () => { try {
         const u = getUsuarioActual();
         const nota = prompt('Motivo de la devolución (opcional):');
         if(nota === null) return;
-        let n = 0;
         const usuarioDevol = u ? u.nombre : '';
-        sel.forEach(doc => {
-            const valorAnterior = doc.asignadoA || 'cuentas';
-            if (devolverDocumento(doc, usuarioDevol, nota).ok) {
-                n++;
-                if (__X.cambiarEstadoCC) __X.cambiarEstadoCC(doc, 'asignadoA', doc.asignadoA, usuarioDevol, valorAnterior);
-            }
-        });
-        CC.guardar();
+        const movidos = sel.filter(doc => devolverDocumento(doc, usuarioDevol, nota).ok);
+        const n = movidos.length;
+        const sync = await __X.sincronizarDerivacionCC(movidos, usuarioDevol);
+        if (sync.fallos) toast(sync.fallos + ' documento(s) quedaron pendientes de sincronizar', 'warn', 7000);
         toast(n + ' documento(s) devueltos al área anterior', 'success');
         _tabla();
     } catch (e) {
@@ -20612,26 +20680,7 @@ function _ordenarCC(datos, criterio1, criterio2){
 }
 
 async function _revisarCandidatosCobranza(){
-    const candidatos = candidatosCobranza();
-    if (!candidatos.length) { toast('No hay documentos vencidos pendientes de enviar a Cobranza', 'info'); return; }
-    const usuario = getUsuarioActual();
-    const nombres = candidatos.slice(0, 8).map(d => `${d.factura || d.numero || ''} · ${d.razon || d.rut || ''} · ${formatCLP(d.saldo || 0)}`);
-    if (candidatos.length > nombres.length) nombres.push(`… y ${candidatos.length - nombres.length} más`);
-    const rAC = await confirmarAccionCritica({
-        titulo: 'Documentos vencidos pendientes de enviar a Cobranza',
-        entidad: `${candidatos.length} documento(s) vencido(s) con saldo pendiente, sin asignar`,
-        detalles: nombres,
-        consecuencias: [
-            'Se marcarán como asignados a Cobranza.',
-            'Aparecerán automáticamente en la cartera de Cobranza.',
-            `Quedará registrado a nombre de ${usuario ? usuario.nombre : 'Sistema'}.`
-        ],
-        textoConfirmar: 'Enviar a Cobranza'
-    });
-    if (!rAC.ok) return;
-    const r = await traspasarACobranza(candidatos, usuario ? usuario.nombre : 'Sistema');
-    toast(`${r.enviados} documento(s) enviados a Cobranza` + (r.omitidos ? ` · ${r.omitidos} omitido(s)` + (r.conflictos ? ` (${r.conflictos} ya modificados por otro equipo)` : '') : ''), r.omitidos ? 'warn' : 'success', 6000);
-    _tabla();
+    await __X.abrirCandidatosCobranza(() => { if (_box && _box.querySelector('#tbodyCorriente')) _tabla(); });
 }
 
 function _tabla(){
@@ -22992,6 +23041,262 @@ __X.tieneConciliacionCC = tieneConciliacion;
 __X.lotesConciliacionCC = lotesConciliacion;
 __X.docsDeLoteCC = docsDeLote;
 __X.revertirConciliacionCC = revertirConciliacionCC;
+})();
+
+(function(){
+/* Flujo Cuentas Corrientes <-> Cobranza. Cuentas Corrientes es la fuente: Cobranza muestra lo que tiene asignado con saldo. */
+const { escH, escAttr, toast, formatCLP } = __X;
+
+const _rutN = v => String(v || '').replace(/[^0-9kK]/g, '').toUpperCase();
+const _numN = v => { const s = String(v == null ? '' : v).replace(/\.0+$/, '').trim(); return /^\d+$/.test(s) ? s.replace(/^0+(?=\d)/, '') : s.toUpperCase(); };
+const _clave = d => _numN(d.factura || d.numero) + '|' + _rutN(d.rut);
+const _enCuentas = a => !a || a === 'cuentas';
+const _usuario = () => { const u = __X.getUsuarioActual ? __X.getUsuarioActual() : null; return u ? u.nombre : ''; };
+const _hoy = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const _si = v => v === true || String(v).toLowerCase() === 'true';
+
+function _indice(){
+    const porId = {}, porClave = {};
+    const poner = (d, h) => {
+        const x = { d, h };
+        if (d.id) porId[d.id] = x;
+        const k = _clave(d), ya = porClave[k];
+        if (!ya || (ya.d.tipoDoc === 'NC' && d.tipoDoc !== 'NC')) porClave[k] = x;
+    };
+    __X.docs().forEach(d => poner(d, false));
+    __X.historicos().forEach(d => poner(d, true));
+    return f => (f.ccId && porId[f.ccId]) || (f.id && porId[f.id]) || porClave[_clave(f)] || null;
+}
+
+/* Documentos de Cobranza sin saldo: pagados al histórico; con saldo a favor, de vuelta a Cuentas Corrientes. */
+function cerrarCerosCobranza(){
+    const buscar = _indice();
+    const lista = new Set(__X.docs().filter(d => d.asignadoA === 'cobranza' && !((Number(d.saldo) || 0) > 0)));
+    (__X.estado.facturas || []).forEach(f => {
+        const x = buscar(f);
+        if (x && !x.h && _enCuentas(x.d.asignadoA) && __X.esSaldoCeroCC(x.d)) lista.add(x.d);
+    });
+    if (!lista.size) return { archivados: 0, devueltos: 0, subida: Promise.resolve({ fallos: 0 }) };
+    const nombre = _usuario(), arch = [], dev = [];
+    lista.forEach(d => {
+        if (d.asignadoA === 'cobranza') __X.derivarDocumento(d, 'cuentas', nombre, 'Sin saldo pendiente: sale de Cobranza', true);
+        d._pendienteSync = true;
+        if (__X.esSaldoCeroCC(d) && __X.pasarAHistorico(d, 'Saldo cero en Cobranza', nombre)) arch.push(d); else dev.push(d);
+    });
+    __X.guardar();
+    const subida = Promise.all([__X.subirHistoricoCC(arch, nombre), __X.sincronizarDerivacionCC(dev, nombre)])
+        .then(r => ({ fallos: r.reduce((s, x) => s + ((x && x.fallos) || 0), 0) }));
+    return { archivados: arch.length, devueltos: dev.length, subida };
+}
+
+/* Pone la lista de Cobranza al día con Cuentas Corrientes: agrega, actualiza y quita. */
+function sincronizarCobranza(){
+    const est = __X.estado;
+    if (!__X.docs().length && !__X.historicos().length) return;
+    const buscar = _indice(), vistos = new Set();
+    est.facturas = (est.facturas || []).filter(f => {
+        const x = buscar(f);
+        if (!x) return !(f.ccId || f.origenCC);
+        const d = x.d, area = d.asignadoA || '';
+        if (vistos.has(d)) return false;
+        if (x.h || (f.origenCC && _enCuentas(area))) {
+            if ((f.bitacora || []).length && __X.unirBitacoraMaestra) __X.unirBitacoraMaestra(f);
+            return false;
+        }
+        vistos.add(d);
+        _copiar(f, d);
+        return true;
+    });
+    __X.docs().forEach(d => {
+        if (d.asignadoA !== 'cobranza' || vistos.has(d) || !((Number(d.saldo) || 0) > 0)) return;
+        const f = { factura: d.factura || d.numero, numero: d.factura || d.numero, rut: d.rut || '', seleccionado: false, enGestion: false,
+            bitacora: __X.normalizarBitacora(d.bitacora), interesTotal: 0, detalleInteres: [] };
+        _copiar(f, d);
+        est.facturas.push(f);
+    });
+}
+function _copiar(f, d){
+    const area = d.asignadoA || '';
+    f.ccId = d.id;
+    if (!_enCuentas(area)) f.origenCC = true;
+    if (!_enCuentas(area) && area !== 'cobranza') f.seleccionado = false;
+    f.asignadoA = area;
+    f.saldo = Math.max(0, Number(d.saldo) || 0);
+    f.montoTotal = Number(d.monto) || 0;
+    f.fechaEmision = __X.fechaISO(d.fechaEmision) || f.fechaEmision || '';
+    f.vencimiento = __X.fechaISO(d.vencimiento) || f.vencimiento || '';
+    f.plazoVenc = d.plazoVenc || 30;
+    f.diasAtraso = Number(d.diasAtraso) || 0;
+    f.razon = d.razon || f.razon || '';
+    f.proxGestion = __X.fechaISO(d.proxGestion) || '';
+    const oc = String(d.orden == null ? '' : d.orden).trim();
+    f.orden = oc && oc !== String(f.factura) ? oc : (String(f.orden || '') === String(f.factura) ? '' : (f.orden || ''));
+}
+
+/* Deja Cobranza coherente con lo que hay en memoria. Se usa en cada refresco de pantalla. */
+function actualizarCobranza(){
+    const r = cerrarCerosCobranza();
+    sincronizarCobranza();
+    if (r.archivados || r.devueltos) {
+        toast((r.archivados ? r.archivados + ' documento(s) con saldo cero pasaron al histórico' : '') +
+            (r.archivados && r.devueltos ? ' · ' : '') +
+            (r.devueltos ? r.devueltos + ' con saldo a favor volvieron a Cuentas Corrientes' : ''), 'info', 6000);
+        r.subida.then(s => { if (s.fallos) toast(s.fallos + ' documento(s) quedaron pendientes de sincronizar', 'warn', 7000); });
+    }
+    return r;
+}
+
+function calcularInteresesCobranza(){
+    const uf = __X.valorUF();
+    __X.estado.facturas.forEach(f => {
+        if (!f.vencimiento) f.vencimiento = __X.calcVencimiento(f.fechaEmision);
+        f.diasAtraso = __X.saldoBaseFactura(f) > 0 ? __X.calcDiasAtraso(f.vencimiento) : 0;
+        f.uf = Number((__X.saldoBaseFactura(f) / 1.19 / uf).toFixed(2));
+    });
+    __X.recalcular(__X.estado.facturas);
+    __X.guardarEstado();
+}
+
+/* Recalcular cartera: un solo proceso para Cuentas Corrientes y Cobranza. */
+let _recalculando = null;
+function recalcularCarteraCompleta(){
+    if (!_recalculando) _recalculando = _recalcularCartera().finally(() => { _recalculando = null; });
+    return _recalculando;
+}
+async function _recalcularCartera(){
+    const suma = () => __X.estado.facturas.filter(enBandejaCobranza).reduce((s, f) => s + (Number(f.interesTotal) || 0), 0);
+    const antes = suma();
+    await __X.cargar();
+    const error = __X.ultimoErrorSyncCC();
+    const pend = __X.historicos().filter(d => d._pendienteSync === true);
+    if (pend.length) __X.subirHistoricoCC(pend, _usuario());
+    await __X.cargarTasas();
+    const cierre = actualizarCobranza();
+    calcularInteresesCobranza();
+    const docs = __X.docs();
+    const tmp = docs.filter(d => d.tipoDoc !== 'NC').map(d => ({ d, saldo: d.saldo, fechaEmision: d.fechaEmision, vencimiento: d.vencimiento, diasAtraso: d.diasAtraso }));
+    __X.recalcular(tmp);
+    tmp.forEach(x => { x.d.interesTotal = x.interesTotal; });
+    __X.guardar();
+    const extras = {};
+    docs.forEach(d => {
+        const r = __X.normalizarRut ? __X.normalizarRut(d.rut) : d.rut;
+        if (!r) return;
+        const e = extras[r] = extras[r] || { multas: 0, accionesCGR: 0, enCobranza: 0, reclamados: 0 };
+        if (Number(d.multa) > 0) e.multas++;
+        if (d.reclamoCGR) e.accionesCGR++;
+        if (d.enCobranza) e.enCobranza++;
+        if (/reclamad/i.test(d.estadoSII || '')) e.reclamados++;
+    });
+    const clientes = docs.length ? await __X.clasificarCartera(docs, extras) : [];
+    await __X.cargarCacheRiesgo();
+    const cob = __X.estado.facturas.filter(enBandejaCobranza);
+    return { error, clientes: clientes.length, documentos: docs.length, enCobranza: cob.length, archivados: cierre.archivados,
+        interesAntes: antes, interesCobranza: suma(), interesCartera: tmp.reduce((s, x) => s + (Number(x.interesTotal) || 0), 0),
+        tasas: __X.verificarCoberturaTasas(tmp.filter(x => x.interesTotal > 0)) };
+}
+function avisarRecalculo(r){
+    toast(`Cartera recalculada · ${r.documentos} documento(s), ${r.clientes} cliente(s) · Intereses en Cobranza: ${formatCLP(r.interesCobranza)}` +
+        (Math.round(r.interesCobranza) !== Math.round(r.interesAntes) ? ` (antes ${formatCLP(r.interesAntes)})` : '') +
+        ` · en toda la cartera: ${formatCLP(r.interesCartera)}`, 'success', 8000);
+    if (r.error) toast('Se recalculó con los datos de este equipo: no se pudo leer la nube (' + r.error + ')', 'warn', 8000);
+    else if (!r.tasas.ok) toast(r.tasas.msg, 'warn', 8000);
+}
+
+function enBandejaCobranza(f){ return _enCuentas(f.asignadoA) || f.asignadoA === 'cobranza'; }
+function sinGestionCobranza(f){
+    return !(f.bitacora || []).some(b => b && b.texto && !/^(Pago |Pas(ó|o) a hist|Reactivado|REVERSO|N\/C |NC |Cierre por|Ingresado por|Actualizado por planilla|Fusi(ó|o)n de|Documento |Fechas? |Proviene de refactur|Refactur|Anula|\d+-\d+-[A-Z]{2}\d+\s*$)/i.test(String(b.texto).trim()));
+}
+
+/* ---------- Candidatos ---------- */
+function alertasCandidato(d){
+    const a = [];
+    const est = __X.estadoManual ? __X.estadoManual(d) : (d.estadoCustom || '');
+    if (/refactur|bloquead|reclamad|anulad/i.test(est || '')) a.push('Estado: ' + est);
+    if (/reclamad|rechaz/i.test(d.estadoSII || '')) a.push('SII: ' + d.estadoSII);
+    if (String(d.reclamoMP || '').trim()) a.push('Reclamo Mercado Público');
+    if (String(d.reclamoCGR || '').trim()) a.push('Reclamo CGR');
+    if (_si(d.problemaInterno)) a.push('Problema interno');
+    const px = __X.fechaISO(d.proxGestion);
+    if (px && px > _hoy()) a.push('Gestión programada para el ' + __X.fechaCL(px));
+    const der = Array.isArray(d.derivaciones) ? d.derivaciones : [];
+    const ult = der[der.length - 1];
+    if (ult && ult.desde === 'cobranza') a.push('Retirado de Cobranza el ' + __X.fechaCL(ult.fecha));
+    return a;
+}
+
+async function abrirCandidatosCobranza(onListo){
+    const rol = __X.getRolActual();
+    if (!['finanzas:enviar_cobranza', 'cobranza:gestionar'].some(p => __X.tienePermisoGranular(rol, p))) { toast('Tu rol no puede enviar documentos a Cobranza', 'error'); return; }
+    const items = __X.candidatosCobranza().map(d => ({ d, alertas: alertasCandidato(d) }))
+        .sort((a, b) => (Number(b.d.diasAtraso) || 0) - (Number(a.d.diasAtraso) || 0));
+    if (!items.length) { toast('No hay documentos vencidos pendientes de enviar a Cobranza', 'info'); return; }
+    items.forEach(x => { x.sel = !x.alertas.length; });
+    const div = document.createElement('div');
+    div.innerHTML = `
+    <div class="modal open"><div class="modal-panel modal-panel-xl" style="max-width:1100px;">
+        <div class="modal-header"><h3>⚖️ Candidatos a Cobranza</h3><button class="modal-close" id="caX">✕</button></div>
+        <div class="modal-body">
+            <div class="page-subtitle">Documentos vencidos, con saldo y aún en Cuentas Corrientes. Los que tienen una observación vienen sin marcar para que los revises.</div>
+            <div class="filter-bar" style="margin-top:6px;">
+                <div class="filter-field" style="flex:1;min-width:200px;"><label>Buscar</label><input id="caQ" placeholder="N° documento, RUT o razón social"></div>
+                <div class="filter-field"><label>Días atraso ≥</label><input id="caDias" type="number" min="0" style="width:90px;"></div>
+                <div class="filter-field"><label>Mostrar</label><select id="caVer"><option value="">Todos (${items.length})</option><option value="ok">Sin observaciones (${items.filter(x => !x.alertas.length).length})</option><option value="rev">Con observaciones (${items.filter(x => x.alertas.length).length})</option></select></div>
+            </div>
+            <div class="table-wrap" style="max-height:52vh;overflow:auto;"><table>
+                <thead><tr><th style="width:30px;"><input type="checkbox" id="caAll" title="Marca o desmarca los que se ven"></th><th>N° Doc</th><th>RUT</th><th>Razón social</th><th>Vencimiento</th><th style="text-align:center;">Días</th><th style="text-align:right;">Saldo</th><th>Observación</th></tr></thead>
+                <tbody id="caBody"></tbody></table></div>
+        </div>
+        <div class="modal-footer"><span id="caRes" style="margin-right:auto;font-weight:600;"></span><button class="btn-outline btn-sm" id="caNo">Cancelar</button><button class="btn-primary btn-sm" id="caOk">⚖️ Enviar a Cobranza</button></div>
+    </div></div>`;
+    document.body.appendChild(div);
+    const q = s => div.querySelector(s);
+    const cerrar = () => div.remove();
+    const visibles = () => {
+        const t = q('#caQ').value.trim().toLowerCase(), dias = Number(q('#caDias').value) || 0, ver = q('#caVer').value;
+        return items.filter(x => (!t || [x.d.factura, x.d.numero, x.d.rut, x.d.razon].some(v => String(v || '').toLowerCase().includes(t)))
+            && (Number(x.d.diasAtraso) || 0) >= dias && (!ver || (ver === 'ok') === !x.alertas.length));
+    };
+    const resumen = () => {
+        const vis = visibles(), s = vis.filter(x => x.sel), ocultos = items.filter(x => x.sel).length - s.length;
+        q('#caRes').textContent = `${s.length} documento(s) · ${formatCLP(s.reduce((a, x) => a + (Number(x.d.saldo) || 0), 0))}` + (ocultos ? ` · ${ocultos} marcado(s) fuera del filtro no se envían` : '');
+        q('#caOk').disabled = !s.length;
+        q('#caAll').checked = vis.length > 0 && s.length === vis.length;
+    };
+    const pintar = () => {
+        const vis = visibles();
+        q('#caBody').innerHTML = vis.map(x => `<tr><td><input type="checkbox" data-i="${items.indexOf(x)}" ${x.sel ? 'checked' : ''}></td><td><b>${escH(x.d.factura || x.d.numero || '')}</b></td><td>${escH(x.d.rut || '')}</td><td>${escH(x.d.razon || '')}</td><td>${escH(__X.fechaCL(x.d.vencimiento))}</td><td style="text-align:center;"><span class="badge badge-red">${Number(x.d.diasAtraso) || 0}</span></td><td style="text-align:right;">${formatCLP(x.d.saldo || 0)}</td><td>${x.alertas.map(a => `<span class="badge badge-amber">${escH(a)}</span>`).join(' ')}</td></tr>`).join('')
+            || '<tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:16px;">Ningún documento coincide con el filtro.</td></tr>';
+        resumen();
+    };
+    ['#caQ', '#caDias', '#caVer'].forEach(s => q(s).addEventListener('input', pintar));
+    q('#caBody').addEventListener('change', e => { if (e.target.dataset.i !== undefined) { items[+e.target.dataset.i].sel = e.target.checked; resumen(); } });
+    q('#caAll').addEventListener('change', e => { visibles().forEach(x => { x.sel = e.target.checked; }); pintar(); });
+    q('#caX').addEventListener('click', cerrar);
+    q('#caNo').addEventListener('click', cerrar);
+    q('#caOk').addEventListener('click', async () => {
+        const envio = visibles().filter(x => x.sel).map(x => x.d);
+        ['#caOk', '#caNo', '#caX'].forEach(s => { q(s).disabled = true; });
+        let r;
+        try { r = await __X.traspasarACobranza(envio, _usuario(), (n, t) => { q('#caRes').textContent = `Enviando ${n} de ${t}…`; }); }
+        catch (e) { toast('No se pudo completar el envío: ' + (e && e.message || e), 'error', 7000); cerrar(); if (onListo) onListo(); return; }
+        cerrar();
+        toast(`${r.enviados} documento(s) enviados a Cobranza` + (r.pendientes ? ` · ${r.pendientes} pendientes de sincronizar` : '') +
+            (r.omitidos ? ` · ${r.omitidos} no enviados: ${r.errores.slice(0, 2).join(' | ')}` : ''), r.omitidos || r.pendientes ? 'warn' : 'success', 8000);
+        if (onListo) onListo();
+    });
+    pintar();
+}
+
+__X.sincronizarCobranza = sincronizarCobranza;
+__X.actualizarCobranza = actualizarCobranza;
+__X.calcularInteresesCobranza = calcularInteresesCobranza;
+__X.recalcularCarteraCompleta = recalcularCarteraCompleta;
+__X.avisarRecalculo = avisarRecalculo;
+__X.enBandejaCobranza = enBandejaCobranza;
+__X.sinGestionCobranza = sinGestionCobranza;
+__X.alertasCandidato = alertasCandidato;
+__X.abrirCandidatosCobranza = abrirCandidatosCobranza;
 })();
 
 window.__FIN=(window.__FIN||[]);window.__FIN.push("09a_finanzas");</script>
