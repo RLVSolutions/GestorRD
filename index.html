@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Gestor RD Musico · v20261207-1900</title>
+<title>Gestor RD Musico · v20261222-1400</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
@@ -2676,7 +2676,7 @@ async function subirPendientes(onEstado, onProgreso) {
         const hayPendientes = (locales || []).some(d => d && d._pendienteSync === true);
         if (hayPendientes && __X.cargar && __X.docs && __X.fusionarCamposCC) {
             await __X.cargar();
-            const pend = __X.docs().filter(d => d._pendienteSync === true);
+            const pend = __X.docs().concat(__X.historicos ? __X.historicos() : []).filter(d => d._pendienteSync === true);
             let fallos = 0, primero = '';
             await _enParalelo(pend, 4, async (d) => {
                 try {
@@ -18659,6 +18659,7 @@ function _serializarCC(campos){
     ilegibles.forEach(function(c){ delete out[c]; });
     delete out._ilegibles;
     delete out._pendienteSync;
+    delete out.saldoFavor;
     CC_CAMPOS_JSON.forEach(function(c){ if(out[c] !== undefined) out[c] = JSON.stringify(out[c]); });
     return out;
 }
@@ -18827,7 +18828,13 @@ function _saldoCeroCC(d){
         if (d.ncAplicada === true) return true;
         return typeof d.montoDisponibleNC === 'number' && d.montoDisponibleNC <= 0 && (d.aplicacionesNC || []).length > 0;
     }
-    return (Number(d.saldo) || 0) <= 0 && (Number(d.monto) || 0) > 0;
+    return (Number(d.saldo) || 0) <= 0 && !(d.saldoFavor > 0) && (Number(d.monto) || 0) > 0;
+}
+/* Deja cada documento en la lista que corresponde a su marca de histórico. */
+function reubicarCC(){
+    const todos = _docs.concat(_hist);
+    _docs = todos.filter(function(d){ return !esHistoricoCC(d); });
+    _hist = todos.filter(esHistoricoCC);
 }
 function pasarAHistorico(d, motivo, usuario){
     if (!d || esHistoricoCC(d)) return false;
@@ -19013,10 +19020,20 @@ function calcularDiasAtrasoCC(vencimiento){
     const ven = new Date(vencStr + 'T12:00:00');
     return hoy > ven ? Math.floor((hoy - ven) / 86400000) : 0;
 }
+function disponibleNC(d){
+    if (d.ncAplicada === true) return 0;
+    if (typeof d.montoDisponibleNC === 'number') return Math.max(0, d.montoDisponibleNC);
+    const usado = (d.aplicacionesNC || []).reduce(function(a, x){ return a + ((x && !x.reversada) ? (Number(x.monto) || 0) : 0); }, 0);
+    return Math.max(0, Math.abs(Number(d.monto) || Number(d.notaCredito) || 0) - usado);
+}
+/* Saldo con signo: negativo cuando es a favor del cliente (N/C disponible o pago en exceso). */
+function saldoNetoCC(d){ return (Number(d.saldo) || 0) - (Number(d.saldoFavor) || 0); }
 function recalcularDocCC(d){
     if(d.fechaEmision) d.vencimiento = calcularVencimientoCC(d.fechaEmision, d.plazoVenc || 30);
-    const saldo = (d.monto || 0) + (d.ajustePrecio || 0) - (d.notaCredito || 0) - (d.pagos || 0);
+    const esNC = d.tipoDoc === 'NC';
+    const saldo = esNC ? -disponibleNC(d) : (d.monto || 0) + (d.ajustePrecio || 0) - (d.notaCredito || 0) - (d.pagos || 0);
     d.saldo = Math.max(0, saldo);
+    d.saldoFavor = Math.max(0, -saldo);
     d.diasAtraso = d.saldo > 0 ? calcularDiasAtrasoCC(d.vencimiento) : 0;
     if(!d.estadoCustom && (!d.estado || d.estado === 'auto')) d.estado = 'auto';
     return d;
@@ -19071,7 +19088,8 @@ function riesgoCC(d){
     return { texto: '🔴 Alto', clase: 'riesgo-alto' };
 }
 function calcularEstadoAuto(d){
-    if((d.saldo || 0) <= 0) return 'Pagada';
+    if((d.saldo || 0) <= 0 && !(d.saldoFavor > 0)) return 'Pagada';
+    if(d.saldoFavor > 0) return 'Vigente';
     if(d.fechaEmision){
         const _fe1 = __X.fechaISO(d.fechaEmision); const emis = _fe1 ? new Date(_fe1 + 'T12:00:00') : new Date(NaN);
         if(!isNaN(emis)){
@@ -19142,6 +19160,9 @@ __X.indexOf = indexOf;
 __X.calcularVencimientoCC = calcularVencimientoCC;
 __X.calcularDiasAtrasoCC = calcularDiasAtrasoCC;
 __X.recalcularDocCC = recalcularDocCC;
+__X.reubicarCC = reubicarCC;
+__X.disponibleNC = disponibleNC;
+__X.saldoNetoCC = saldoNetoCC;
 __X.candidatosCobranza = candidatosCobranza;
 __X.traspasarACobranza = traspasarACobranza;
 if (__X.registrarBuscadorUniversal) {
@@ -20342,6 +20363,7 @@ function _dibujar(){
         <!-- Barra de acciones SUPERIOR -->
         <div class="toolbar toolbar-una-linea" style="padding:6px 0; gap:6px; overflow-x:auto; flex-wrap:nowrap; align-items:center;">
             <button class="btn-success btn-sm" id="btnNuevo">📄 Nuevo</button>
+            <button class="btn-primary btn-sm" id="btnConciliarCC" title="Carga la planilla mensual, muestra qué documentos son nuevos, cuáles cambiaron y cuáles ya no figuran, y aplica solo lo que confirmes.">📥 Importar planilla</button>
             <button class="btn-outline btn-sm" id="btnColsCC">⚙️ Configurar columnas</button>
             <button class="btn-secondary btn-sm" id="btnObsMasiva">📝 Obs. masiva</button>
             ${_puede('finanzas:registrar_nc') ? '<button class="btn-secondary btn-sm" id="btnAplicarNC">🔗 Buscar y aplicar N/C</button>' : ''}
@@ -20427,6 +20449,10 @@ function _dibujar(){
 
     _bind('#finVolver', () => { location.hash = '#/dashboard'; });
     _bind('#btnNuevo', () => abrirModalCC(null, g('#finModal'), _tabla));
+    _bind('#btnConciliarCC', async () => {
+        const r = await __X.conciliarPlanillaCC();
+        if (r && r.error) toast(r.error, 'error', 7000);
+    });
     _bind('#btnExport', _exportar);
     _bind('#btnEliminarPagados', _eliminarPagados);
     _bind('#btnHistoricoCC', () => abrirHistoricoCC(g('#finModal'), _tabla));
@@ -20557,7 +20583,7 @@ const GETTERS = {
     ajuste: d => d.ajustePrecio ? formatCLP(d.ajustePrecio) : '',
     multa: d => d.multa ? formatCLP(d.multa) : '',
     pagos: d => d.pagos ? formatCLP(d.pagos) : '',
-    saldo: d => formatCLP(d.saldo || 0),
+    saldo: d => formatCLP(CC.saldoNetoCC(d)),
     dias: d => String(d.diasAtraso || 0),
     estado: d => CC.estadoManual(d) || CC.calcularEstadoAuto(d),
     interno: d => d.problemaInterno ? 'Sí' : 'No',
@@ -20686,7 +20712,7 @@ function _tabla(){
             <td style="text-align:right">${(doc.ajustePrecio && doc.ajustePrecio !== 0) ? `<span style="color:#d97706;">${formatCLP(doc.ajustePrecio)}</span>` : '—'}</td>
             <td style="text-align:right">${multaHtml}</td>
             <td style="text-align:right">${doc.pagos ? formatCLP(doc.pagos) : '—'}</td>
-            <td style="text-align:right"><strong style="color:${(doc.saldo || 0) <= 0 ? '#16a34a' : da > 0 ? '#dc2626' : '#1e293b'}">${formatCLP(doc.saldo || 0)}</strong></td>
+            <td style="text-align:right"><strong${doc.saldoFavor > 0 ? ' title="Saldo a favor del cliente"' : ''} style="color:${doc.saldoFavor > 0 ? '#7c3aed' : (doc.saldo || 0) <= 0 ? '#16a34a' : da > 0 ? '#dc2626' : '#1e293b'}">${formatCLP(CC.saldoNetoCC(doc))}</strong></td>
             <td style="text-align:center">${da > 0 ? `<span class="badge ${da > 90 ? 'badge-red' : da > 30 ? 'badge-amber' : 'badge-blue'}">${da}</span>` : '<span style="color:#16a34a;">✓</span>'}</td>
             <td style="text-align:center;cursor:pointer;" class="estCell" title="Doble clic para cambiar estado"><span class="badge ${BADGE[est] || 'badge-blue'}">${est}${isAuto ? '' : ' ✱'}</span></td>
             <td style="text-align:center">${dias9}</td>
@@ -20777,6 +20803,7 @@ function _tabla(){
 function _resumenes(){
     const d = CC.docs();
     const saldoTotal = d.reduce((a, x) => a + (x.saldo || 0), 0);
+    const saldoFavor = d.reduce((a, x) => a + (x.saldoFavor || 0), 0);
     const morosos = d.filter(x => x.diasAtraso > 0 && x.saldo > 0).length;
     const conteoRiesgo = { A: 0, B: 0, C: 0, D: 0 };
     let sinClasificar = 0;
@@ -20791,7 +20818,7 @@ function _resumenes(){
 
     _box.querySelector('#resumenCC').innerHTML = `
         <div class="kpi" data-kpi="todos" style="cursor:pointer;"><div class="kpi-label">📄 Documentos</div><div class="kpi-value">${d.length}</div></div>
-        <div class="kpi" data-kpi="todos" style="border-left-color:#16a34a;cursor:pointer;"><div class="kpi-label">💰 Saldo pendiente</div><div class="kpi-value" style="font-size:1.1rem;">${formatCLP(saldoTotal)}</div></div>
+        <div class="kpi" data-kpi="todos" style="border-left-color:#16a34a;cursor:pointer;"><div class="kpi-label">💰 Saldo pendiente</div><div class="kpi-value" style="font-size:1.1rem;">${formatCLP(saldoTotal)}</div>${saldoFavor ? `<div class="page-subtitle">A favor de clientes: ${formatCLP(saldoFavor)} · Neto: ${formatCLP(saldoTotal - saldoFavor)}</div>` : ''}</div>
         <div class="kpi" data-kpi="mora" style="border-left-color:${morosos > 0 ? '#dc2626' : '#16a34a'};cursor:pointer;"><div class="kpi-label">⏳ En mora</div><div class="kpi-value" style="color:${morosos > 0 ? '#dc2626' : 'inherit'}">${morosos}</div></div>
         <div class="kpi" data-kpi="riesgoCD" style="border-left-color:#dc2626;cursor:pointer;" title="Clasificación por cliente (motor de riesgo), contada aquí por documento. Para ver la cantidad de CLIENTES por clase, ve a Comercial → Cartera.">
             <div class="kpi-label">🔴 Riesgo alto (C/D)</div>
@@ -20839,18 +20866,41 @@ function _clasificarTipoDocumento(docs) {
     });
 }
 
+function _cabeceraCC(ws){
+    if (!ws || !ws['!ref']) return null;
+    const rango = XLSX.utils.decode_range(ws['!ref']);
+    const ultimaCol = Math.min(rango.e.c, rango.s.c + 80);
+    for (let r = rango.s.r; r <= Math.min(rango.e.r, rango.s.r + 9); r++) {
+        const cab = {};
+        for (let c = rango.s.c; c <= ultimaCol; c++) {
+            const x = ws[XLSX.utils.encode_cell({ r, c })];
+            const t = x && x.v != null ? String(x.v).trim().toUpperCase().replace(/\s+/g, '') : '';
+            if (t && cab[t] === undefined) cab[t] = c;
+        }
+        const col = (...alias) => { for (const a of alias) { const k = cab[a.replace(/\s+/g, '')]; if (k !== undefined) return k; } return -1; };
+        if (col('NUMERO', 'N°', 'NUM', 'FACTURA') >= 0) return { rango, hr: r, col };
+    }
+    return null;
+}
+/* Hojas con columnas de documentos, la mejor primero: "CTA CTE", luego visibles, luego la que tenga más documentos. */
+function _hojasCtaCteCC(wb){
+    const ocultas = ((wb.Workbook || {}).Sheets || []);
+    return wb.SheetNames.map((nombre, i) => {
+        const h = _cabeceraCC(wb.Sheets[nombre]);
+        const esCta = String(nombre).replace(/\s+/g, '').toUpperCase() === 'CTACTE';
+        if (!h || (!esCta && !(h.col('RUT') >= 0 && (h.col('SALDO') >= 0 || h.col('MONTO') >= 0)))) return null;
+        const cN = h.col('NUMERO', 'N°', 'NUM', 'FACTURA');
+        let filas = 0;
+        for (let r = h.hr + 1; r <= h.rango.e.r; r++) {
+            const x = wb.Sheets[nombre][XLSX.utils.encode_cell({ r, c: cN })];
+            if (x && x.v != null && /^\d{3,}(\.0+)?$/.test(String(x.v).trim())) filas++;
+        }
+        return { nombre, filas, oculta: !!(ocultas[i] && ocultas[i].Hidden), esCta };
+    }).filter(h => h && h.filas > 0).sort((a, b) => (a.oculta - b.oculta) || (b.esCta - a.esCta) || (b.filas - a.filas));
+}
 function _hojaCtaCteCC(wb){
-    const norm = n => String(n || '').replace(/\s+/g, '').toUpperCase();
-    const filasConFolio = ws => {
-        if (!ws || !ws['!ref']) return 0;
-        const f = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
-        return f.filter(r => r.some(c => /^\d{3,}$/.test(String(c).trim().replace(/\.0+$/, '')))).length;
-    };
-    const cand = wb.SheetNames.filter(n => norm(n) === 'CTACTE');
-    if (!cand.length) return wb.Sheets[wb.SheetNames[0]];
-    let mejor = cand[0], max = -1;
-    cand.forEach(n => { const k = filasConFolio(wb.Sheets[n]) + (/TIPO/.test(norm(((XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: '' })[0]) || []).join(' '))) ? 0.5 : 0); if (k > max) { max = k; mejor = n; } });
-    return wb.Sheets[mejor];
+    const h = _hojasCtaCteCC(wb)[0];
+    return h ? wb.Sheets[h.nombre] : null;
 }
 
 function _baseDocCC(d){
@@ -20869,19 +20919,22 @@ function _agregarIndiceImportCC(m, d){
     if (k.startsWith('|') || k.endsWith('|')) return;
     (m[k] = m[k] || []).push(d);
 }
-function _buscarImportCC(m, o){
+function _buscarImportCC(m, o, usados){
     const k = _baseDocCC(o);
     if (k.startsWith('|') || k.endsWith('|')) return undefined;
-    const c = m[k] || [];
-    if (!c.length) return undefined;
+    const todos = (m[k] || []).filter(d => !usados || !usados.has(d));
+    if (!todos.length) return undefined;
     const mo = Math.round(Number(o.monto) || 0);
     const mismoMonto = d => Math.round(Number(d.monto) || 0) === mo;
-    const mismoTipo = d => !d.tipoDoc || !o.tipoDoc || d.tipoDoc === o.tipoDoc;
-    return c.find(d => mismoMonto(d) && mismoTipo(d))
-        || c.find(d => mismoMonto(d))
-        || c.find(d => !CC.esHistoricoCC(d) && mismoTipo(d))
-        || c.find(d => !CC.esHistoricoCC(d))
-        || c[0];
+    const activo = d => !CC.esHistoricoCC(d);
+    /* Una N/C y una factura pueden compartir folio y RUT: nunca se mezclan, salvo que el monto pruebe que el tipo estaba mal. */
+    const mismaClase = d => !d.tipoDoc || !o.tipoDoc || (d.tipoDoc === 'NC') === (o.tipoDoc === 'NC');
+    const c = todos.filter(mismaClase);
+    return c.find(d => activo(d) && mismoMonto(d))
+        || c.find(d => activo(d))
+        || c.find(mismoMonto)
+        || c[0]
+        || (mo > 0 ? todos.find(mismoMonto) : undefined);
 }
 function _saldoImportCC(o){
     if (o.saldoArchivo !== null && o.saldoArchivo !== undefined) return o.saldoArchivo;
@@ -20954,199 +21007,6 @@ function _numCC(x) {
     }
     const v = parseFloat(s);
     return isNaN(v) ? 0 : v;
-}
-
-async function _importarExcel(){
-    if(typeof XLSX === 'undefined'){ toast('La librería de Excel no cargó', 'error'); throw new Error('La librería de Excel no cargó (¿sin conexión?)'); }
-    let _fin; const _prom = new Promise(r => { _fin = r; });
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.xlsx,.xls,.xlsm';
-    input.onchange = e => {
-        const file = e.target.files[0];
-        if(!file){ _fin(null); return; }
-        const reader = new FileReader();
-        reader.onload = async ev => {
-            try {
-                await CC.cargar();
-                const wb = XLSX.read(new Uint8Array(ev.target.result), { type: 'array', cellDates: false });
-                const ws = _hojaCtaCteCC(wb);
-                if(!ws){ toast('No se encontró la hoja CTA CTE', 'error'); _fin({ error: 'No se encontró la hoja CTA CTE' }); return; }
-                const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
-                const rangoWs = ws['!ref'] ? XLSX.utils.decode_range(ws['!ref']) : { s: { r: 0, c: 0 } };
-                const valFecha = (i, c) => {
-                    const celda = ws[XLSX.utils.encode_cell({ r: rangoWs.s.r + i, c: rangoWs.s.c + c })];
-                    if (celda && celda.t === 'n' && typeof celda.v === 'number') return celda.v;
-                    if (celda && celda.t === 'd' && celda.v instanceof Date) return celda.v;
-                    return (rows[i] || [])[c];
-                };
-
-                let hr = -1;
-                for(let i = 0; i < Math.min(10, rows.length); i++){
-                    const fila = (rows[i] || []).map(x => String(x || '').trim().toUpperCase());
-                    if(fila.some(c => ['NUMERO','N°','NUM','FACTURA'].includes(c))){ hr = i; break; }
-                }
-                if(hr < 0){ toast('No se encontró la fila de cabecera (debe incluir una columna NUMERO/FACTURA)', 'error'); _fin({ error: 'No se encontró la fila de cabecera (debe incluir una columna NUMERO/FACTURA)' }); return; }
-                const cab = (rows[hr] || []).map(x => String(x || '').trim().toUpperCase());
-                const col = (...alias) => {
-                    for(const a of alias){
-                        const k = cab.findIndex(c => c === a || c.replace(/\s+/g,'') === a.replace(/\s+/g,''));
-                        if(k >= 0) return k;
-                    }
-                    return -1;
-                };
-                const cNum = col('NUMERO','N°','NUM','FACTURA');
-                const cRut = col('RUT');
-                const cNom = col('NOMBRE','RAZON','RAZON SOCIAL');
-                const cFec = col('FECHA');
-                const cMon = col('MONTO');
-                const cNcr = col('N/CRED/AJUS','NOTA CREDITO','N/CREDITO','NC');
-                const cPag = col('PAGO','PAGOS','ABONO');
-                const cSal = col('SALDO');
-                const cCob = col('COBRANZA','GESTION');
-                const cDia = col('DIAS ATRASO','DIAS');
-                const cGes = col('GESTION DIA','PROX GESTION');
-                const cInt = col('INTERNO');
-                const cPla = col('PLATAFORMA');
-                const cCgr = col('CONTRALORIA');
-                const cTD  = col('TD','TIPO DOC','TIPO DOCUMENTO');
-                if(cNum < 0){ toast('La hoja no tiene columna NUMERO', 'error'); return; }
-
-                const num = _numCC;
-                const limpio = x => String(x == null ? '' : x).replace(/^\s+|\s+$/g,'');
-                const textoOk = t => !/[\u2000-\u9FFF]/.test(t);
-
-                let rutAct = '', nomAct = '';
-                const leidos = [];
-                const avisos = { sinNumero:0, totales:0, sinFecha:0, textoRoto:0, sinCliente:0, saldoNoCoincide:0 };
-
-                for(let i = hr + 1; i < rows.length; i++){
-                    const row = rows[i] || [];
-                    const numero = limpio(row[cNum]).replace(/\.0+$/,'');
-                    const rutFila = cRut >= 0 ? limpio(row[cRut]) : '';
-                    const nomFila = cNom >= 0 ? limpio(row[cNom]) : '';
-
-                    const tdFila = cTD >= 0 ? limpio(row[cTD]) : '';
-                    const rutInvalido = rutFila && !/^[\dkK.\-]{7,12}$/.test(rutFila);
-                    if(!numero || !/\d/.test(numero) || rutInvalido || /^(TOTAL|SALDO|SUMA|INICIAL|FINAL)/i.test(numero) || /^(TOTAL|SALDO|SUMA|INICIAL|FINAL)/i.test(tdFila)){
-                        if(row.some(x => limpio(x))) avisos.totales++;
-                        continue;
-                    }
-                    if(rutFila){ rutAct = rutFila; nomAct = nomFila || nomAct; }
-                    else if(nomFila){ nomAct = nomFila; }
-                    if(!rutAct){ avisos.sinCliente++; continue; }
-
-                    const fEmision = cFec >= 0 ? parseFechaCC(valFecha(i, cFec)) : '';
-                    if(!fEmision) avisos.sinFecha++;
-
-                    let bitTxt = cCob >= 0 ? limpio(row[cCob]) : '';
-                    if(bitTxt && !textoOk(bitTxt)){ avisos.textoRoto++; bitTxt = ''; }
-
-                    let monto = cMon >= 0 ? num(row[cMon]) : 0;
-                    let nc    = cNcr >= 0 ? num(row[cNcr]) : 0;
-                    if (monto < 0 && nc === 0) { nc = -monto; monto = 0; }
-                    const pagos = cPag >= 0 ? num(row[cPag]) : 0;
-                    const saldoArchivo = cSal >= 0 ? num(row[cSal]) : null;
-
-                    leidos.push({
-                        numero, rut: rutAct, razon: nomAct,
-                        fechaEmision: fEmision,
-                        monto, notaCredito: nc, ajuste: 0, pagos,
-                        traePagos: cPag >= 0, traeNC: cNcr >= 0,
-                        saldoArchivo,
-                        tipoDoc: cTD >= 0 ? limpio(row[cTD]).toUpperCase() : '',
-                        bitacora: bitTxt ? CC.parsearBitacoraCC(bitTxt) : [],
-                        diasAtraso: cDia >= 0 ? num(row[cDia]) : 0,
-                        proxGestion: cGes >= 0 ? parseFechaCC(valFecha(i, cGes)) : '',
-                        interno: cInt >= 0 && ['X','SI','S','1'].includes(limpio(row[cInt]).toUpperCase()),
-                        reclamoMP: cPla >= 0 ? limpio(row[cPla]).replace(/^=.*/,'') : '',
-                        reclamoCGR: cCgr >= 0 ? limpio(row[cCgr]) : ''
-                    });
-                }
-
-                if(!leidos.length){ toast('No se encontraron documentos válidos', 'warn'); return; }
-                _clasificarTipoDocumento(leidos);
-
-                const indice = _indexarImportCC(CC.docs().concat(CC.historicos()));
-                const uImp = getUsuarioActual();
-                const nUImp = uImp ? uImp.nombre : '';
-
-                let nuevos = 0, actualizados = 0, sinCambio = 0, enHistorico = 0;
-                const _tocados = [];
-                leidos.forEach(o => {
-                    const ex = _buscarImportCC(indice, o);
-                    if(!ex){
-                        const nuevo = _pushImport(o);
-                        _tocados.push(nuevo);
-                        _agregarIndiceImportCC(indice, nuevo);
-                        nuevos++; return;
-                    }
-                    let cambio = false;
-                    const estH = _reactivarSiCorrespondeCC(ex, o, nUImp);
-                    if (estH === 'historico') {
-                        enHistorico++;
-                        return;
-                    }
-                    const set = (campo, valor) => {
-                        if(valor === '' || valor === null || valor === undefined) return;
-                        if(ex[campo] !== valor){ ex[campo] = valor; cambio = true; }
-                    };
-                    set('razon', o.razon);
-                    set('fechaEmision', o.fechaEmision);
-                    set('monto', o.monto);
-                    if (o.traeNC) set('notaCredito', o.notaCredito);
-                    if (o.traePagos) set('pagos', _pagosImportCC(ex, o));
-                    set('proxGestion', o.proxGestion);
-                    set('reclamoMP', o.reclamoMP);
-                    set('reclamoCGR', o.reclamoCGR);
-                    set('tipoDoc', o.tipoDoc);
-                    if (ex._eliminado) {
-                        ex._eliminado = false;
-                        cambio = true;
-                        ex.bitacora = ex.bitacora || [];
-                        ex.bitacora.push({ fecha: new Date().toISOString().slice(0,10), texto: 'Documento reactivado: había sido eliminado y volvió a aparecer en una importación.' });
-                    }
-                    if(ex.problemaInterno !== o.interno){ ex.problemaInterno = o.interno; cambio = true; }
-                    if(o.bitacora && o.bitacora.length){
-                        ex.bitacora = ex.bitacora || [];
-                        o.bitacora.forEach(nb => {
-                            const yaEsta = ex.bitacora.some(b => (b.texto || '') === (nb.texto || '') && (b.fecha || '') === (nb.fecha || ''));
-                            if(!yaEsta){ ex.bitacora.push(nb); cambio = true; }
-                        });
-                    }
-                    if(cambio){ ex.actualizado = new Date().toISOString(); CC.recalcularDocCC(ex); actualizados++; _tocados.push(ex); } else { sinCambio++; }
-                    if (o.saldoArchivo !== null && o.saldoArchivo !== undefined && Math.abs((ex.saldo || 0) - o.saldoArchivo) > 1) {
-                        avisos.saldoNoCoincide++;
-                    }
-                });
-
-                CC.guardar();
-                if (__X.fusionarCamposCC) {
-                    const u = getUsuarioActual();
-                    _subirTocadosCC(_tocados, u);
-                }
-
-                const detalle = [];
-                if(avisos.totales)     detalle.push(avisos.totales + ' fila(s) de totales omitidas');
-                if(avisos.sinCliente)  detalle.push(avisos.sinCliente + ' sin cliente');
-                if(avisos.sinFecha)    detalle.push(avisos.sinFecha + ' sin fecha');
-                if(avisos.textoRoto)   detalle.push(avisos.textoRoto + ' con texto ilegible');
-                if(avisos.saldoNoCoincide) detalle.push(avisos.saldoNoCoincide + ' con saldo distinto al de la columna SALDO del archivo (revisar pagos/N-C)');
-                toast(nuevos + ' nuevo(s), ' + actualizados + ' actualizado(s), ' + sinCambio + ' sin cambios' + (enHistorico ? ', ' + enHistorico + ' ya están en histórico' : ''), 'success', 6000);
-                if(detalle.length) toast('Aviso: ' + detalle.join(' · '), 'warn', 7000);
-                if (_box) _tabla();
-                _fin({ cantidad: nuevos + actualizados, nuevos, actualizados, sinCambio, enHistorico, detalle });
-            } catch(err){
-                toast('Error al leer el archivo: ' + (err && err.message ? err.message : err), 'error');
-                _fin({ error: 'Error al leer el archivo: ' + (err && err.message ? err.message : err) });
-            }
-        };
-        reader.onerror = () => { _fin({ error: 'No se pudo leer el archivo' }); };
-        reader.readAsArrayBuffer(file);
-    };
-    input.addEventListener('cancel', () => _fin(null));
-    input.click();
-    return _prom;
 }
 
 function _pegar(){
@@ -21268,7 +21128,7 @@ function _exportar(){
         ws.push([
             d.factura, d.rut, d.razon, d.fechaEmision, d.plazoVenc || 30, d.vencimiento,
             d.monto, d.notaCredito || 0, d.ajustePrecio || 0, d.multa || 0,
-            d.pagos || 0, d.saldo, d.diasAtraso, d.problemaInterno, d.proxGestion,
+            d.pagos || 0, CC.saldoNetoCC(d), d.diasAtraso, d.problemaInterno, d.proxGestion,
             d.enProceso, d.reclamoMP, d.reclamoCGR, d.liqIntereses, riesgoTexto,
             d.multaDetalle?.concepto || '', d.multaDetalle?.estado || '',
             (d.estado === 'Refacturada' || d.estadoCustom === 'Refacturada') ? 'Sí' : 'No'
@@ -21426,7 +21286,7 @@ async function _eliminarSeleccionados(){
 }
 
 async function _eliminarPagados(){
-    const pagados = CC.docs().filter(d => (d.saldo || 0) <= 0 && (Number(d.monto) || 0) > 0 && d.tipoDoc !== 'NC');
+    const pagados = CC.docs().filter(d => (d.saldo || 0) <= 0 && !(d.saldoFavor > 0) && (Number(d.monto) || 0) > 0 && d.tipoDoc !== 'NC');
     if(!pagados.length){ toast('No hay documentos con saldo $0 para pasar a histórico', 'warn'); return; }
     const usuario = getUsuarioActual();
     if(!usuario){ toast('Inicia sesión para continuar', 'error'); return; }
@@ -21447,20 +21307,23 @@ async function abrirHistoricoCC(host, onChange){
     const u = getUsuarioActual();
     const pintar = (q) => {
         const ql = String(q || '').trim().toLowerCase();
+        const puedeRev = _puede('finanzas:revertir_movimiento');
+        const lotes = __X.lotesConciliacionCC();
         const lista = CC.historicos().filter(d => !ql || [d.factura, d.numero, d.rut, d.razon, d.tipoDoc, d.motivoHistorico].some(v => String(v || '').toLowerCase().includes(ql)))
             .sort((a, b) => String(b.fechaHistorico || '').localeCompare(String(a.fechaHistorico || '')));
         host.innerHTML = `
         <div class="modal open"><div class="modal-panel modal-panel-xl" style="max-width:1100px;">
             <div class="modal-header"><h3>📚 Histórico de Cuentas Corrientes (${CC.historicos().length})</h3><button class="modal-close" id="hiX">✕</button></div>
             <div class="modal-body">
-                <div class="toolbar"><input id="hiQ" placeholder="Buscar por N°, RUT, razón social, tipo o motivo…" value="${escAttr(q || '')}" style="max-width:380px;"></div>
+                <div class="toolbar"><input id="hiQ" placeholder="Buscar por N°, RUT, razón social, tipo o motivo…" value="${escAttr(q || '')}" style="max-width:380px;">
+                    ${puedeRev && lotes.length ? `<select id="hiLote" style="max-width:300px;"><option value="">Conciliaciones aplicadas…</option>${lotes.map(l => `<option value="${escAttr(l.lote)}">${escH(l.lote)} · ${l.n} cierre(s)</option>`).join('')}</select><button class="btn-outline btn-sm" id="hiRevLote">↩ Revertir conciliación completa</button>` : ''}</div>
                 <div class="table-wrap" style="max-height:60vh;overflow:auto;"><table>
                     <thead><tr><th>N° Doc</th><th>TD</th><th>RUT</th><th>Razón social</th><th>Emisión</th><th style="text-align:right;">Monto</th><th>Pasó a histórico</th><th>Motivo</th><th></th></tr></thead>
                     <tbody>${lista.length ? lista.slice(0, 300).map(d => `<tr>
                         <td><b>${escH(d.factura || d.numero || '')}</b></td><td>${escH(d.tipoDoc || '')}</td><td>${escH(d.rut || '')}</td><td>${escH(d.razon || '')}</td>
                         <td>${escH(__X.fechaCL(d.fechaEmision))}</td><td style="text-align:right;">${formatCLP(d.monto || 0)}</td>
                         <td>${escH(__X.fechaCL(d.fechaHistorico))}</td><td class="page-subtitle">${escH(d.motivoHistorico || '')}</td>
-                        <td><button class="btn-outline btn-sm hi-react" data-id="${escAttr(d.id)}">↩ Reactivar</button></td></tr>`).join('') : '<tr><td colspan="9" style="text-align:center;color:#94a3b8;padding:16px;">Sin documentos en el histórico.</td></tr>'}</tbody>
+                        <td>${__X.tieneConciliacionCC(d) ? (puedeRev ? `<button class="btn-outline btn-sm hi-rev" data-id="${escAttr(d.id)}" title="Deshace el cierre por conciliación y devuelve el saldo que tenía">↩ Revertir cierre</button>` : '') : `<button class="btn-outline btn-sm hi-react" data-id="${escAttr(d.id)}">↩ Reactivar</button>`}</td></tr>`).join('') : '<tr><td colspan="9" style="text-align:center;color:#94a3b8;padding:16px;">Sin documentos en el histórico.</td></tr>'}</tbody>
                 </table></div>
                 ${lista.length > 300 ? '<div class="page-subtitle">Mostrando 300 de ' + lista.length + '. Afina la búsqueda.</div>' : ''}
             </div>
@@ -21471,6 +21334,22 @@ async function abrirHistoricoCC(host, onChange){
         const qi = host.querySelector('#hiQ');
         qi.addEventListener('keydown', e => { if (e.key === 'Enter') pintar(qi.value); });
         qi.addEventListener('change', () => pintar(qi.value));
+        const revertir = async (docs, titulo) => {
+            if (!await __X.revertirConciliacionCC(docs, titulo)) return;
+            if (onChange) onChange();
+            pintar(qi.value);
+        };
+        host.querySelectorAll('.hi-rev').forEach(b => b.addEventListener('click', () => {
+            const d = CC.historicos().find(x => x.id === b.dataset.id);
+            if (d) revertir([d], (d.tipoDoc || 'Documento') + ' ' + (d.factura || d.numero || '') + ' · ' + (d.razon || ''));
+        }));
+        const btnLote = host.querySelector('#hiRevLote');
+        if (btnLote) btnLote.addEventListener('click', () => {
+            const lote = host.querySelector('#hiLote').value;
+            if (!lote) { toast('Elige la conciliación que quieres revertir', 'warn'); return; }
+            const docs = __X.docsDeLoteCC(lote);
+            revertir(docs, lote + ' · ' + docs.length + ' cierre(s). Los documentos nuevos y actualizados no cambian.');
+        });
         host.querySelectorAll('.hi-react').forEach(b => b.addEventListener('click', async () => {
             const d = CC.historicos().find(x => x.id === b.dataset.id);
             if (!d) return;
@@ -21842,7 +21721,11 @@ async function _repararFechasBase(){
     });
 }
 
-__X.importarCC_Excel = _importarExcel;
+__X._ccInterno = {
+    num: _numCC, baseDoc: _baseDocCC, indexar: _indexarImportCC, buscar: _buscarImportCC, pagos: _pagosImportCC, push: _pushImport,
+    clasificarTipo: _clasificarTipoDocumento, cabecera: _cabeceraCC, hojas: _hojasCtaCteCC,
+    refrescar: () => { if (_box && _box.isConnected && _box.querySelector('#tbodyCorriente')) _tabla(); }
+};
 __X.repararFechasCC = _repararFechasBase;
 __X.corregirFechasCC_Excel = _corregirFechasExcel;
 __X.importarCC_Pegar = _pegar;
@@ -22418,6 +22301,697 @@ async function abrirPagoMasivoCC(host, onChange) {
 }
 
 __X.abrirPagoMasivoCC = abrirPagoMasivoCC;
+})();
+
+(function(){
+/* Conciliación de planilla: compara el Excel con Cuentas Corrientes, muestra una vista previa y aplica solo lo confirmado. */
+const { escH, escAttr, toast, formatCLP } = __X;
+const CC = __X;
+const N = __X._ccInterno;
+
+const TIPOS = {
+    pago:    { label: 'Probable pago', icono: '💵', estado: 'Pagada', motivo: 'Pagado · conciliación de planilla' },
+    anulado: { label: 'Anulado o refacturado', icono: '🔄', estado: 'Refacturada', motivo: 'Anulado o refacturado · conciliación de planilla' },
+    revisar: { label: 'Por revisar', icono: '🔎' }
+};
+const UMBRAL_ANORMAL = 0.5;
+const MIN_ANORMAL = 10;
+
+const _hoy = () => new Date().toISOString().slice(0, 10);
+const _rutN = v => String(v || '').replace(/[^0-9kK]/g, '').toUpperCase();
+const _folio = d => N.baseDoc(d).split('|')[0];
+const _esNC = d => String((d && d.tipoDoc) || '').toUpperCase() === 'NC';
+const _clave = d => N.baseDoc(d) + '|' + (_esNC(d) ? 'NC' : 'DOC');
+const _abierto = m => m && m.conciliacion === true && m.estado !== 'REVERSADO';
+const _iso = v => { const t = String(v == null ? '' : v); return t ? (__X.fechaISO(v) || '') : ''; };
+const _cl = v => _iso(v) ? _iso(v).split('-').reverse().join('-') : '—';
+const _neto = d => CC.saldoNetoCC(d);
+const _puede = p => __X.tienePermisoGranular(__X.getRolActual(), p);
+
+/* ---------- Lectura del archivo ---------- */
+
+function leerHoja(ws) {
+    const h = N.cabecera(ws);
+    if (!h) return { error: 'No se encontró la cabecera (debe incluir NUMERO o FACTURA)' };
+    const { rango, hr, col } = h;
+    const celda = (r, c) => c < 0 ? null : ws[XLSX.utils.encode_cell({ r, c })];
+    const txt = (r, c) => { const x = celda(r, c); return (!x || x.t === 'e' || x.v == null) ? '' : String(x.v).trim(); };
+    const num = (r, c) => { const x = celda(r, c); if (!x || x.t === 'e' || x.v == null) return 0; return typeof x.v === 'number' ? x.v : N.num(x.v); };
+    const fecha = (r, c) => { const x = celda(r, c); return (!x || x.t === 'e') ? '' : (__X.parseFechaDMY(x.v) || ''); };
+
+    const c = {
+        num: col('NUMERO', 'N°', 'NUM', 'FACTURA'), rut: col('RUT'), nom: col('NOMBRE', 'RAZON', 'RAZON SOCIAL'),
+        fec: col('FECHA', 'FECHA EMISION', 'EMISION'), mon: col('MONTO'), aju: col('AJ', 'AJUSTE', 'AJUSTE PRECIO'),
+        nc: col('N/CRED/AJUS', 'NOTA CREDITO', 'N/CREDITO', 'NC'), pag: col('PAGO', 'PAGOS', 'ABONO'), sal: col('SALDO'),
+        cob: col('COBRANZA', 'GESTION'), obs: col('OBSERVACIONES', 'OBSERVACION'), dia: col('DIAS ATRASO', 'DIAS'),
+        ges: col('GESTION DIA', 'PROX GESTION'), int: col('INTERNO'), pla: col('PLATAFORMA'), cgr: col('CONTRALORIA'),
+        td: col('TD', 'TIPO DOC', 'TIPO DOCUMENTO')
+    };
+    const filas = [], sinNumero = [], avisos = [];
+    let rutAct = '', nomAct = '', omitidas = 0;
+    const ilegible = t => /[\u2E80-\u9FFF]/.test(t);
+
+    for (let r = hr + 1; r <= rango.e.r; r++) {
+        const numero = txt(r, c.num).replace(/\.0+$/, '');
+        const rut = txt(r, c.rut), nom = txt(r, c.nom), td = txt(r, c.td).toUpperCase();
+        const fila = r + 1;
+        let monto = num(r, c.mon), nc = num(r, c.nc);
+        const pagos = num(r, c.pag);
+        const rutMalo = rut && !/^[\dkK.\-]{7,12}$/.test(rut);
+        const total = /^(TOTAL|SALDO|SUMA|INICIAL|FINAL|DEL MES|DIFERENCIA)/i;
+        if (rutMalo || total.test(numero) || total.test(td) || !/\d/.test(numero)) {
+            if (!rutMalo && rut && !total.test(td) && (monto || num(r, c.sal))) {
+                sinNumero.push({ fila, rut, razon: nom, monto, saldo: num(r, c.sal) });
+                avisos.push('Fila ' + fila + ': ' + (nom || rut) + ' por ' + formatCLP(monto || num(r, c.sal)) + ' no tiene número de documento y no se importa.');
+            } else if (numero || rut || nom || monto) omitidas++;
+            continue;
+        }
+        if (rut) { rutAct = rut; nomAct = nom || nomAct; }
+        else if (!rutAct || (nom && nom !== nomAct)) {
+            avisos.push('Fila ' + fila + ': el documento ' + numero + (nom ? ' de ' + nom : '') + ' no tiene RUT y no se importa.');
+            sinNumero.push({ fila, rut: '', razon: nom, monto, saldo: num(r, c.sal), numero });
+            continue;
+        }
+
+        if (monto < 0 && nc === 0) { nc = -monto; monto = 0; }
+        let ajuste = num(r, c.aju);
+        const hayS = c.sal >= 0 && txt(r, c.sal) !== '';
+        const sCol = num(r, c.sal);
+        if (ajuste && hayS && Math.abs(monto + ajuste - nc - pagos - sCol) > 1 && Math.abs(monto - ajuste - nc - pagos - sCol) <= 1) ajuste = -ajuste;
+        let saldo = hayS ? sCol : monto + ajuste - nc - pagos;
+        if (Math.abs(saldo) < 1) saldo = 0;
+        let cob = txt(r, c.cob), obs = txt(r, c.obs);
+        if (ilegible(cob)) cob = '';
+        if (ilegible(obs)) obs = '';
+        const nota = cob || obs;
+
+        filas.push({
+            fila, numero, rut: rutAct, razon: nomAct, tipoDoc: td, fechaEmision: fecha(r, c.fec),
+            monto, ajuste, notaCredito: nc, pagos, saldo, traePagos: c.pag >= 0, traeNC: c.nc >= 0,
+            texto: cob === obs ? cob : cob + ' ' + obs,
+            bitacora: nota && !/^[\d\s.,]*$/.test(nota) ? CC.parsearBitacoraCC(nota) : [],
+            diasAtraso: num(r, c.dia), proxGestion: fecha(r, c.ges),
+            traeInterno: c.int >= 0, interno: ['X', 'SI', 'S', '1'].includes(txt(r, c.int).toUpperCase()),
+            reclamoMP: txt(r, c.pla), reclamoCGR: txt(r, c.cgr)
+        });
+    }
+    N.clasificarTipo(filas);
+    filas.forEach(o => {
+        if (_esNC(o)) o.saldo = -Math.abs(o.saldo);
+        if (!o.fechaEmision) avisos.push('Fila ' + o.fila + ': el documento ' + o.numero + ' no tiene una fecha legible.');
+        if (!_esNC(o) && Math.abs(o.monto + o.ajuste - o.notaCredito - o.pagos - o.saldo) > 1) {
+            avisos.push('Fila ' + o.fila + ': el saldo de ' + o.numero + ' (' + formatCLP(o.saldo) + ') no cuadra con monto, N/C y pagos.');
+        }
+    });
+    return { filas, sinNumero, avisos, omitidas };
+}
+
+/* Une filas complementarias, descarta copias exactas y aparta las contradictorias. */
+function resolverDuplicados(filas, avisos) {
+    const grupos = new Map();
+    filas.forEach(o => { const k = _clave(o); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(o); });
+    const docs = [], conflictos = new Map();
+    grupos.forEach((g, k) => {
+        if (g.length === 1) { docs.push(g[0]); return; }
+        const ref = (g[0].tipoDoc || 'Doc') + ' ' + g[0].numero + ' de ' + g[0].razon + ' (filas ' + g.map(o => o.fila).join(', ') + ')';
+        const iguales = g.every(o => o.monto === g[0].monto && o.saldo === g[0].saldo && o.notaCredito === g[0].notaCredito && o.pagos === g[0].pagos);
+        const conMonto = g.filter(o => o.monto > 0);
+        if (iguales) { avisos.push(ref + ': está repetido; se considera una sola vez.'); docs.push(g[0]); return; }
+        if (conMonto.length <= 1) {
+            const base = Object.assign({}, conMonto[0] || g[0]);
+            ['notaCredito', 'pagos', 'ajuste', 'saldo'].forEach(f => { base[f] = g.reduce((a, o) => a + o[f], 0); });
+            base.texto = g.map(o => o.texto).join(' ');
+            base.bitacora = g.reduce((a, o) => a.concat(o.bitacora), []);
+            avisos.push(ref + ': se unieron las filas; saldo resultante ' + formatCLP(base.saldo) + '.');
+            docs.push(base);
+            return;
+        }
+        avisos.push(ref + ': tiene montos distintos; no se importa ni se cierra hasta corregir la planilla.');
+        conflictos.set(k, g);
+    });
+    return { docs, conflictos };
+}
+
+/* Folios que la planilla menciona como anulados, reemplazados o refacturados. */
+function foliosAnulados(filas) {
+    const m = new Map();
+    const pat = [
+        /\banula\s+(?:la\s+|a\s+)?(?:FACTURA|FC|FL|FA|FE|F)?[\s.:N°º]*(\d{3,7})/gi,
+        /\breemplaza\s+(?:la\s+|a\s+)?(?:FACTURA|FC|FL|FA|FE|F)?[\s.:N°º]*(\d{3,7})/gi,
+        /\brefacturaci[oó]n\s+(?:de\s+)?(?:la\s+)?(?:FACTURA|FC|FL|FA|FE|F)?[\s.:N°º]*(\d{3,7})/gi
+    ];
+    filas.forEach(o => pat.forEach(p => {
+        p.lastIndex = 0;
+        let x;
+        while ((x = p.exec(o.texto || ''))) {
+            const k = String(Number(x[1])) + '|' + _rutN(o.rut);
+            if (!m.has(k)) m.set(k, 'la planilla lo menciona en ' + (o.tipoDoc || 'doc') + ' ' + o.numero);
+        }
+    }));
+    return m;
+}
+
+/* ---------- Comparación ---------- */
+
+function _sumaNCRegistrada(ex) {
+    const a = (ex.ncOrigenes || []).reduce((s, x) => s + ((x && !x.reversada) ? (Number(x.monto) || 0) : 0), 0);
+    const b = (ex.movimientos || []).reduce((s, x) => s + ((_abierto(x) && x.tipo === 'NC') ? (Number(x.monto) || 0) : 0), 0);
+    return a + b;
+}
+
+function proponerCambios(ex, o) {
+    const c = {}, detalle = [];
+    const poner = (campo, valor, etiqueta, fmt, plata) => {
+        const antes = ex[campo];
+        const igual = plata ? Math.abs((Number(antes) || 0) - (Number(valor) || 0)) < 1 : String(antes == null ? '' : antes) === String(valor);
+        if (igual) return;
+        c[campo] = valor;
+        detalle.push({ campo, etiqueta, plata: !!plata, texto: etiqueta + ': ' + fmt(antes) + ' → ' + fmt(valor) });
+    };
+    const f$ = v => formatCLP(Number(v) || 0), fT = v => String(v == null || v === '' ? '—' : v);
+    if (o.tipoDoc) poner('tipoDoc', o.tipoDoc, 'Tipo', fT);
+    if (_esNC(o)) {
+        if (o.monto > 0) poner('monto', o.monto, 'Monto', f$, true);
+        if (o.notaCredito > 0) poner('notaCredito', o.notaCredito, 'N/C', f$, true);
+        const usadaEnApp = (ex.aplicacionesNC || []).some(a => a && !a.reversada);
+        if (!usadaEnApp && o.saldo !== 0) {
+            const antes = CC.disponibleNC(ex);
+            if (Math.abs(antes + o.saldo) >= 1) {
+                c.montoDisponibleNC = -o.saldo; c.ncAplicada = false;
+                detalle.push({ campo: 'montoDisponibleNC', etiqueta: 'Disponible', plata: true, texto: 'Disponible: ' + f$(antes) + ' → ' + f$(-o.saldo) });
+            }
+        }
+    } else {
+        poner('monto', o.monto, 'Monto', f$, true);
+        if (o.ajuste) poner('ajustePrecio', o.ajuste, 'Ajuste', f$, true);
+        if (o.traeNC) poner('notaCredito', Math.max(o.notaCredito, _sumaNCRegistrada(ex)), 'N/C', f$, true);
+        if (o.traePagos) poner('pagos', N.pagos(ex, o), 'Pagos', f$, true);
+    }
+    if (o.razon) poner('razon', o.razon, 'Razón', fT);
+    if (o.fechaEmision && _iso(ex.fechaEmision) !== o.fechaEmision) poner('fechaEmision', o.fechaEmision, 'Emisión', _cl);
+    if (o.proxGestion && _iso(ex.proxGestion) !== o.proxGestion) poner('proxGestion', o.proxGestion, 'Próx. gestión', _cl);
+    if (o.reclamoMP) poner('reclamoMP', o.reclamoMP, 'Reclamo MP', fT);
+    if (o.reclamoCGR) poner('reclamoCGR', o.reclamoCGR, 'Reclamo CGR', fT);
+    if (o.traeInterno && !!ex.problemaInterno !== o.interno) { c.problemaInterno = o.interno; detalle.push({ campo: 'problemaInterno', texto: 'Interno: ' + (o.interno ? 'Sí' : 'No') }); }
+    const hoy = _hoy();
+    const nuevas = (o.bitacora || []).filter(nb => !(ex.bitacora || []).some(b => (b.texto || '') === (nb.texto || '') && ((b.fecha || '') === (nb.fecha || '') || nb.fecha === hoy)));
+    if (nuevas.length) detalle.push({ campo: 'bitacora', texto: nuevas.length + ' gestión(es) nueva(s)' });
+    const sim = CC.recalcularDocCC(Object.assign({}, ex, c));
+    return { campos: c, detalle, bitacora: nuevas, neto: _neto(sim), sim };
+}
+
+function _tipoPorSaldoCero(o, anulados) {
+    if (_esNC(o)) return 'anulado';
+    if (anulados.has(N.baseDoc(o))) return 'anulado';
+    return o.notaCredito > 0 && o.notaCredito >= o.pagos ? 'anulado' : 'pago';
+}
+
+function clasificarAusente(ex, x) {
+    const r = (tipo, motivo) => ({ tipo, motivo });
+    const base = N.baseDoc(ex), folio = _folio(ex);
+    if (Array.isArray(ex._ilegibles) && ex._ilegibles.some(c => c === 'movimientos' || c === 'bitacora')) return Object.assign(r('revisar', 'El historial de este documento no se pudo leer desde la nube'), { bloqueado: true });
+    if (!folio || !_rutN(ex.rut)) return r('revisar', 'No tiene número o RUT en el aplicativo');
+    if (x.claves.has(_clave(ex))) return r('revisar', 'Está duplicado en el aplicativo: el mismo folio sí figura en la planilla');
+    const otros = (x.porFolio.get(folio) || []).filter(o => _esNC(o) === _esNC(ex) && _rutN(o.rut) !== _rutN(ex.rut));
+    if (otros.some(o => Math.abs(o.monto - (Number(ex.monto) || 0)) < 1)) return r('revisar', 'El mismo folio y monto figura con otro RUT (' + otros[0].rut + ')');
+    if (x.sinNumero.some(s => (s.numero ? String(s.numero) === folio : _rutN(s.rut) === _rutN(ex.rut) && Math.abs(s.monto - (Number(ex.monto) || 0)) < 1))) return r('revisar', 'La planilla tiene una fila incompleta que podría ser este documento');
+    const em = _iso(ex.fechaEmision);
+    if (em && x.maxFecha && em > x.maxFecha) return r('revisar', 'Emitido el ' + _cl(em) + ', después del último documento de la planilla (' + _cl(x.maxFecha) + ')');
+    if (_esNC(ex)) return r('anulado', 'La N/C ya no figura: se da por aplicada');
+    if (x.anulados.has(base)) return r('anulado', 'Porque ' + x.anulados.get(base));
+    const manual = String(CC.estadoManual(ex) || '');
+    if (/^(Refacturada|Anulad[oa])$/i.test(manual)) return r('anulado', 'Tiene estado ' + manual);
+    const bit = (ex.bitacora || []).map(b => (b && b.texto) || '').join(' ');
+    if (/\b(anulad[ao]|refacturad[ao])\s+(con|por|en|mediante)\b/i.test(bit)) return r('anulado', 'Su bitácora indica anulación o refacturación');
+    const nc = x.ncs.find(n => _rutN(n.rut) === _rutN(ex.rut) && Math.abs(Math.abs(n.monto || n.notaCredito || 0) - (Number(ex.monto) || 0)) < 1 && (Number(ex.monto) || 0) > 0);
+    if (nc) return r('anulado', 'La N/C ' + (nc.numero || nc.factura) + ' tiene el mismo cliente y monto');
+    if ((ex.saldoFavor || 0) > 0) return r('revisar', 'Tiene saldo a favor del cliente');
+    if (/^Reclamada$/i.test(manual)) return r('revisar', 'Está Reclamada: confirme si se pagó o se anuló');
+    if (_neto(ex) === 0) return r('pago', 'Ya tenía saldo $0');
+    return r('pago', 'No figura en la planilla' + ((Number(ex.multa) || 0) > 0 ? ' · tiene multa por ' + formatCLP(ex.multa) : ''));
+}
+
+function comparar(lectura) {
+    const avisos = lectura.avisos.slice();
+    const { docs, conflictos } = resolverDuplicados(lectura.filas, avisos);
+    const activos = CC.docs(), hist = CC.historicos();
+    const indice = N.indexar(activos.concat(hist));
+    const anulados = foliosAnulados(lectura.filas);
+    const hoy = _hoy();
+    const plan = { nuevos: [], actualizados: [], ceros: [], ausentes: [], reactivar: [], sinCambio: 0, enHistorico: 0, avisos, omitidas: lectura.omitidas, sinIdentificar: lectura.sinNumero.length, saldoSinIdentificar: lectura.sinNumero.reduce((a, s) => a + s.saldo, 0), leidos: docs.length, saldoPlanilla: docs.reduce((a, o) => a + o.saldo, 0) };
+    plan.maxFecha = lectura.filas.reduce((m, o) => (o.fechaEmision && o.fechaEmision <= hoy && o.fechaEmision > m) ? o.fechaEmision : m, '');
+    plan.saldoActual = activos.reduce((a, d) => a + _neto(d), 0);
+    plan.activos = activos.filter(d => _neto(d) !== 0).length;
+
+    const usados = new Set();
+    docs.forEach(o => {
+        const ex = N.buscar(indice, o, usados);
+        if (!ex) {
+            if (o.saldo === 0) plan.ceros.push({ o, ex: null, tipo: _tipoPorSaldoCero(o, anulados), detalle: 'Documento nuevo, ya sin saldo', sel: true });
+            else plan.nuevos.push({ o, sel: true });
+            return;
+        }
+        usados.add(ex);
+        if (CC.esHistoricoCC(ex)) {
+            if (o.saldo === 0) { plan.enHistorico++; return; }
+            const p = proponerCambios(ex, o);
+            const sirve = p.neto !== 0;
+            plan.reactivar.push({ o, ex, p, sel: false, bloqueado: !sirve, motivo: sirve ? (ex.motivoHistorico || 'En histórico') : (tieneConciliacion(ex) ? 'Se cerró en una conciliación anterior: use Histórico → Revertir cierre y vuelva a importar' : 'El aplicativo tiene registrados pagos por el total; corríjalos si no corresponden') });
+            return;
+        }
+        const p = proponerCambios(ex, o);
+        if (o.saldo === 0) {
+            plan.ceros.push({ o, ex, p, tipo: _tipoPorSaldoCero(o, anulados), detalle: p.detalle.map(d => d.texto).join(' · ') || 'Sin otros cambios', sel: true });
+            return;
+        }
+        if (Math.abs(p.neto - o.saldo) > 1) avisos.push((o.tipoDoc || 'Doc') + ' ' + o.numero + ' de ' + o.razon + ': quedará en ' + formatCLP(p.neto) + ' y la planilla dice ' + formatCLP(o.saldo) + ', porque el aplicativo tiene pagos o N/C que la planilla no refleja.');
+        if (p.detalle.length) plan.actualizados.push({ o, ex, p, sel: true });
+        else plan.sinCambio++;
+    });
+
+    const porFolio = new Map();
+    lectura.filas.forEach(o => { const f = _folio(o); if (!porFolio.has(f)) porFolio.set(f, []); porFolio.get(f).push(o); });
+    const ctx = {
+        claves: new Set(docs.map(_clave)), porFolio, anulados, maxFecha: plan.maxFecha, sinNumero: lectura.sinNumero,
+        ncs: lectura.filas.filter(_esNC).concat(activos.concat(hist).filter(_esNC))
+    };
+    activos.forEach(ex => {
+        if (usados.has(ex) || conflictos.has(_clave(ex))) return;
+        const t = clasificarAusente(ex, ctx);
+        plan.ausentes.push({ ex, tipo: t.tipo, motivo: t.motivo, bloqueado: !!t.bloqueado, sel: t.tipo !== 'revisar' });
+    });
+    plan.anormal = (plan.ausentes.length >= MIN_ANORMAL && plan.ausentes.length >= activos.length * UMBRAL_ANORMAL);
+    plan.totalActivos = activos.length;
+    return plan;
+}
+
+function saldoResultante(plan) {
+    let s = plan.saldoActual;
+    plan.nuevos.forEach(x => { if (x.sel) s += x.o.saldo; });
+    plan.actualizados.forEach(x => { if (x.sel) s += x.p.neto - _neto(x.ex); });
+    plan.reactivar.forEach(x => { if (x.sel) s += x.p.neto; });
+    plan.ceros.forEach(x => { if (x.sel && x.ex) s -= _neto(x.ex); });
+    plan.ausentes.forEach(x => { if (x.sel) s -= _neto(x.ex); });
+    return s;
+}
+
+/* ---------- Cierre y reverso ---------- */
+
+/* Un documento que ingresa ya sin saldo (antes.nuevo) no tenía deuda previa: su cierre queda registrado, pero no se revierte como deuda. */
+function cerrarDocumento(doc, tipo, antes, ctx) {
+    const T = TIPOS[tipo];
+    const ahora = new Date().toISOString();
+    const previo = { estado: doc.estado || 'auto', estadoCustom: doc.estadoCustom || '' };
+    const movs = [];
+    const mov = (tipoMov, monto, extra) => movs.push(Object.assign({
+        id: 'conc-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), documentoId: doc.id, rut: doc.rut,
+        tipo: tipoMov, subtipo: (tipoMov === 'PAGO' ? 'Pago' : tipoMov === 'NC' ? 'Nota de crédito' : 'Ajuste') + ' por conciliación de planilla',
+        monto: Math.round(monto), fecha: ctx.fecha, usuario: ctx.usuario, referencia: ctx.lote, documentoOrigenId: null, documentoDestinoId: doc.id,
+        observacion: T.label + ' · archivo ' + ctx.archivo, estado: 'REGISTRADO', creadoEn: ahora, actualizadoEn: ahora,
+        conciliacion: !antes.nuevo, lote: ctx.lote, clasificacion: tipo, previo
+    }, extra || {}));
+
+    if (_esNC(doc)) {
+        const disp = antes.disponible;
+        if (disp > 0) mov('NC', disp, { consumoNC: true });
+        doc.montoDisponibleNC = 0;
+        doc.ncAplicada = true;
+    } else {
+        CC.recalcularDocCC(doc);
+        const neto = _neto(doc);
+        if (neto > 0) { if (tipo === 'pago') doc.pagos = (Number(doc.pagos) || 0) + neto; else doc.notaCredito = (Number(doc.notaCredito) || 0) + neto; }
+        const dP = (Number(doc.pagos) || 0) - antes.pagos, dN = (Number(doc.notaCredito) || 0) - antes.nc;
+        if (dP >= 1) mov('PAGO', dP);
+        if (dN >= 1) mov('NC', dN);
+        if (neto < 0) { doc.ajustePrecio = (Number(doc.ajustePrecio) || 0) - neto; mov('AJUSTE', -neto); }
+    }
+    doc.estadoCustom = T.estado;
+    doc.movimientos = (doc.movimientos || []).concat(movs);
+    CC.recalcularDocCC(doc);
+    const total = movs.reduce((a, m) => a + m.monto, 0);
+    (doc.bitacora = doc.bitacora || []).push({ fecha: ctx.fecha, texto: (tipo === 'pago' ? 'Pago por conciliación de planilla' : 'Cierre por conciliación de planilla') + ': ' + formatCLP(total) + ' · ' + T.label + ' · ' + ctx.lote + ' · archivo ' + ctx.archivo + (ctx.usuario ? ' (usuario: ' + ctx.usuario + ')' : '') });
+    CC.pasarAHistorico(doc, T.motivo, ctx.usuario);
+}
+
+function revertirCierre(doc, motivo, usuario) {
+    const abiertos = (doc.movimientos || []).filter(_abierto);
+    if (!abiertos.length) return 0;
+    const lote = abiertos[abiertos.length - 1].lote;
+    const movs = abiertos.filter(m => m.lote === lote);
+    const ahora = new Date().toISOString();
+    let total = 0;
+    movs.forEach(m => {
+        const v = Number(m.monto) || 0;
+        total += v;
+        if (m.consumoNC) { doc.montoDisponibleNC = v; doc.ncAplicada = false; }
+        else if (m.tipo === 'PAGO') doc.pagos = Math.max(0, (Number(doc.pagos) || 0) - v);
+        else if (m.tipo === 'NC') doc.notaCredito = Math.max(0, (Number(doc.notaCredito) || 0) - v);
+        else if (m.tipo === 'AJUSTE') doc.ajustePrecio = (Number(doc.ajustePrecio) || 0) - v;
+        m.estado = 'REVERSADO'; m.reversadoPor = usuario; m.fechaReverso = ahora.slice(0, 10); m.motivoReverso = motivo; m.actualizadoEn = ahora;
+    });
+    const previo = movs[0].previo || {};
+    doc.estado = previo.estado || 'auto';
+    doc.estadoCustom = previo.estadoCustom || '';
+    CC.recalcularDocCC(doc);
+    (doc.bitacora = doc.bitacora || []).push({ fecha: ahora.slice(0, 10), texto: 'REVERSO de conciliación ' + lote + ': ' + formatCLP(total) + ' revertido por ' + (usuario || '—') + '. Motivo: ' + motivo });
+    if (CC.esHistoricoCC(doc)) CC.reactivarHistorico(doc, 'Reverso de conciliación ' + lote, usuario);
+    return total;
+}
+
+/* ---------- Guardado y sincronización ---------- */
+
+const CAMPOS = ['razon', 'fechaEmision', 'plazoVenc', 'vencimiento', 'monto', 'notaCredito', 'ajustePrecio', 'pagos', 'tipoDoc', 'proxGestion', 'reclamoMP', 'reclamoCGR',
+    'problemaInterno', 'bitacora', 'movimientos', 'estado', 'estadoCustom', 'montoDisponibleNC', 'ncAplicada', 'saldo', 'diasAtraso', 'historico', 'fechaHistorico', 'motivoHistorico'];
+const _foto = d => { const f = { _act: d.actualizado || '' }; CAMPOS.forEach(c => { f[c] = JSON.stringify(d[c] === undefined ? null : d[c]); }); return f; };
+
+async function subir(items, usuario, avance) {
+    let i = 0, hechos = 0;
+    const res = { ok: 0, pendientes: 0, conflictos: [] };
+    const trabajador = async () => {
+        while (i < items.length) {
+            const it = items[i++], d = it.doc;
+            let campos = d;
+            if (it.foto) {
+                campos = {};
+                CAMPOS.forEach(c => { if (JSON.stringify(d[c] === undefined ? null : d[c]) !== it.foto[c]) campos[c] = d[c]; });
+                if (d._ilegibles) campos._ilegibles = d._ilegibles;
+                d.actualizado = it.foto._act;
+            }
+            let r = null;
+            try { r = await CC.fusionarCamposCC(d, campos, usuario); } catch (e) { r = null; }
+            if (r && r.masReciente) res.conflictos.push(d);
+            else if (r && r.ok && !r.offline) res.ok++;
+            else { d._pendienteSync = true; res.pendientes++; }
+            hechos++;
+            if (avance) avance(hechos, items.length);
+        }
+    };
+    await Promise.all([1, 2, 3, 4].map(trabajador));
+    CC.reubicarCC();
+    CC.guardar();
+    return res;
+}
+
+async function aplicar(plan, ctx, avance) {
+    const items = [];
+    const res = { nuevos: 0, actualizados: 0, pagados: 0, anulados: 0, montoPagado: 0, montoAnulado: 0, reactivados: 0 };
+    const tocar = (doc, foto) => { doc._pendienteSync = true; items.push({ doc, foto }); };
+    const antesDe = d => ({ pagos: Number(d.pagos) || 0, nc: Number(d.notaCredito) || 0, disponible: _esNC(d) ? CC.disponibleNC(d) : 0 });
+    const contar = (doc, tipo, neto) => { if (tipo === 'pago') { res.pagados++; res.montoPagado += Math.max(0, neto); } else { res.anulados++; res.montoAnulado += Math.max(0, neto); } };
+    const actualizar = x => {
+        Object.assign(x.ex, x.p.campos);
+        x.ex.bitacora = (x.ex.bitacora || []).concat(x.p.bitacora);
+        const plata = x.p.detalle.filter(d => d.plata).map(d => d.texto);
+        if (plata.length) x.ex.bitacora.push({ fecha: _hoy(), texto: 'Actualizado por planilla ' + ctx.archivo + ' (' + ctx.lote + '): ' + plata.join(' · ') + (ctx.usuario ? ' (usuario: ' + ctx.usuario + ')' : '') });
+        CC.recalcularDocCC(x.ex);
+    };
+    const crear = o => {
+        const doc = N.push(o);
+        if (_esNC(o)) { doc.montoDisponibleNC = -o.saldo; doc.ncAplicada = o.saldo === 0; }
+        (doc.bitacora = doc.bitacora || []).push({ fecha: _hoy(), texto: 'Ingresado por planilla ' + ctx.archivo + ' (' + ctx.lote + ')' + (ctx.usuario ? ' (usuario: ' + ctx.usuario + ')' : '') });
+        CC.recalcularDocCC(doc);
+        return doc;
+    };
+
+    plan.nuevos.filter(x => x.sel).forEach(x => { tocar(crear(x.o), null); res.nuevos++; });
+    plan.actualizados.filter(x => x.sel).forEach(x => { const f = _foto(x.ex); actualizar(x); tocar(x.ex, f); res.actualizados++; });
+    plan.reactivar.filter(x => x.sel && !x.bloqueado).forEach(x => {
+        const f = _foto(x.ex);
+        CC.reactivarHistorico(x.ex, 'Volvió a figurar con saldo en la planilla ' + ctx.archivo, ctx.usuario);
+        if (/^(Pagada|Refacturada)$/.test(x.ex.estadoCustom || '')) x.ex.estadoCustom = '';
+        actualizar(x); tocar(x.ex, f); res.reactivados++;
+    });
+    plan.ceros.filter(x => x.sel).forEach(x => {
+        if (!x.ex) {
+            const doc = crear(x.o);
+            cerrarDocumento(doc, x.tipo, { pagos: 0, nc: 0, disponible: 0, nuevo: true }, ctx);
+            tocar(doc, null); res.nuevos++; contar(doc, x.tipo, 0);
+            return;
+        }
+        const f = _foto(x.ex), antes = antesDe(x.ex), neto = _neto(x.ex);
+        actualizar(x);
+        cerrarDocumento(x.ex, x.tipo, antes, ctx);
+        tocar(x.ex, f); contar(x.ex, x.tipo, neto);
+    });
+    plan.ausentes.filter(x => x.sel && !x.bloqueado && x.tipo !== 'revisar').forEach(x => {
+        const f = _foto(x.ex), neto = _neto(x.ex);
+        cerrarDocumento(x.ex, x.tipo, antesDe(x.ex), ctx);
+        tocar(x.ex, f); contar(x.ex, x.tipo, neto);
+    });
+    CC.guardar();
+    res.sync = await subir(items, ctx.usuario, avance);
+    res.total = items.length;
+    return res;
+}
+
+/* ---------- Vista previa ---------- */
+
+function _elegirArchivo() {
+    return new Promise(resolve => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.xlsx,.xls,.xlsm';
+        input.id = 'cpArchivo';
+        input.style.display = 'none';
+        document.body.appendChild(input);
+        const fin = v => { input.remove(); resolve(v); };
+        input.addEventListener('change', () => fin(input.files[0] || null));
+        input.addEventListener('cancel', () => fin(null));
+        input.click();
+    });
+}
+
+async function conciliarPlanillaCC() {
+    if (typeof XLSX === 'undefined') return { error: 'La librería de Excel no cargó (¿sin conexión?)' };
+    const usuario = __X.getUsuarioActual();
+    if (!usuario) { toast('Inicia sesión para continuar', 'error'); return { error: 'Inicia sesión para continuar' }; }
+    const file = await _elegirArchivo();
+    if (!file) return null;
+    try {
+        toast('⏳ Leyendo planilla…', 'default');
+        const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array', cellDates: false });
+        const hojas = N.hojas(wb);
+        if (!hojas.length) return { error: 'Ninguna hoja tiene las columnas de documentos (NUMERO, RUT y SALDO o MONTO)' };
+        await CC.cargar();
+        const errSync = CC.ultimoErrorSyncCC ? CC.ultimoErrorSyncCC() : null;
+        return await _vistaPrevia(file.name, wb, hojas, usuario, errSync);
+    } catch (e) {
+        console.error('[Conciliación]', e);
+        toast('No se pudo leer la planilla: ' + ((e && e.message) || e), 'error');
+        return { error: 'No se pudo leer la planilla: ' + ((e && e.message) || e) };
+    }
+}
+
+function _vistaPrevia(archivo, wb, hojas, usuario, errSync) {
+    return new Promise(resolve => {
+        const host = document.createElement('div');
+        host.id = 'cpHost';
+        document.body.appendChild(host);
+        const cerrar = r => { host.remove(); resolve(r); };
+        const q = s => host.querySelector(s);
+        const puedeCerrar = _puede('finanzas:registrar_pago');
+        let hoja = hojas[0].nombre, plan = null, tab = 'nuevos', filtro = '', fechaCierre = '';
+
+        const cargarHoja = () => {
+            const l = leerHoja(wb.Sheets[hoja]);
+            if (l.error || !l.filas.length) { plan = null; return l.error || 'La hoja no tiene documentos válidos.'; }
+            plan = comparar(l);
+            if (!puedeCerrar) { plan.ausentes.concat(plan.ceros).forEach(x => { x.sel = false; x.bloqueado = true; }); }
+            fechaCierre = plan.maxFecha || _hoy();
+            tab = ['nuevos', 'actualizados', 'ceros', 'ausentes'].find(t => plan[t].length) || 'nuevos';
+            filtro = '';
+            return '';
+        };
+
+        const TABS = [['nuevos', '🆕 Nuevos'], ['actualizados', '✏️ Actualizados'], ['ceros', '✅ Con saldo $0'], ['ausentes', '❓ No figuran'], ['reactivar', '↩ En histórico'], ['avisos', '⚠️ Avisos']];
+        const lista = () => plan[tab].filter(x => !filtro || x.tipo === filtro);
+        const chk = (x, i) => '<td><input type="checkbox" class="cpSel" data-i="' + i + '"' + (x.sel ? ' checked' : '') + (x.bloqueado || x.tipo === 'revisar' ? ' disabled' : '') + ' style="width:auto;"></td>';
+        const doc = d => '<td>' + escH(d.tipoDoc || '—') + '</td><td><b>' + escH(d.numero || d.factura || '') + '</b></td><td style="white-space:nowrap;">' + escH(d.rut || '') + '</td><td>' + escH(d.razon || '') + '</td><td style="white-space:nowrap;">' + escH(_cl(d.fechaEmision)) + '</td>';
+        const der = v => '<td style="text-align:right;white-space:nowrap;">' + formatCLP(v) + '</td>';
+        const selTipo = (x, i, conRevisar) => '<td><select class="cpTipo" data-i="' + i + '"' + (x.bloqueado ? ' disabled' : '') + '>' + Object.keys(TIPOS).filter(t => conRevisar || t !== 'revisar').map(t => '<option value="' + t + '"' + (x.tipo === t ? ' selected' : '') + '>' + TIPOS[t].icono + ' ' + TIPOS[t].label + '</option>').join('') + '</select></td>';
+
+        const tabla = () => {
+            if (tab === 'avisos') return plan.avisos.length ? '<ul style="margin:6px 0 0 18px;padding:0;">' + plan.avisos.map(a => '<li style="margin-bottom:4px;">' + escH(a) + '</li>').join('') + '</ul>' : '<div class="page-subtitle">Sin avisos.</div>';
+            const filas = plan[tab].map((x, i) => ({ x, i })).filter(f => !filtro || f.x.tipo === filtro);
+            const cab = '<th><input type="checkbox" id="cpTodos" style="width:auto;" title="Marcar o desmarcar todos"></th><th>TD</th><th>N°</th><th>RUT</th><th>Razón social</th><th>Emisión</th>';
+            const der2 = t => '<th style="text-align:right;">' + t + '</th>';
+            const C = {
+                nuevos: [cab + der2('Monto') + der2('Saldo'), f => chk(f.x, f.i) + doc(f.x.o) + der(f.x.o.monto) + der(f.x.o.saldo)],
+                actualizados: [cab + der2('Saldo actual') + der2('Saldo nuevo') + '<th>Cambios</th>', f => chk(f.x, f.i) + doc(f.x.o) + der(_neto(f.x.ex)) + der(f.x.p.neto) + '<td style="font-size:11px;">' + escH(f.x.p.detalle.map(d => d.texto).join(' · ')) + '</td>'],
+                ceros: [cab + der2('Saldo actual') + '<th>Se cierra como</th><th>Detalle</th>', f => chk(f.x, f.i) + doc(f.x.o) + der(f.x.ex ? _neto(f.x.ex) : 0) + selTipo(f.x, f.i, false) + '<td style="font-size:11px;">' + escH(f.x.detalle) + '</td>'],
+                ausentes: [cab + der2('Saldo actual') + '<th>Clasificación</th><th>Motivo</th>', f => chk(f.x, f.i) + doc(f.x.ex) + der(_neto(f.x.ex)) + selTipo(f.x, f.i, true) + '<td style="font-size:11px;">' + escH(f.x.motivo) + '</td>'],
+                reactivar: [cab + der2('Saldo planilla') + '<th>Motivo de cierre anterior</th>', f => chk(f.x, f.i) + doc(f.x.o) + der(f.x.o.saldo) + '<td style="font-size:11px;">' + escH(f.x.motivo) + '</td>']
+            }[tab];
+            const filtros = (tab === 'ausentes' || tab === 'ceros') ? '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;">' + [''].concat(Object.keys(TIPOS)).filter(t => tab === 'ausentes' || t !== 'revisar').map(t => {
+                const g = plan[tab].filter(x => !t || x.tipo === t);
+                return '<button class="' + (filtro === t ? 'btn-primary' : 'btn-outline') + ' btn-sm cpFiltro" data-t="' + t + '">' + (t ? TIPOS[t].icono + ' ' + TIPOS[t].label : 'Todos') + ' (' + g.length + ')</button>';
+            }).join('') + '</div>' : '';
+            const ayuda = {
+                nuevos: 'Se ingresan a Cuentas Corrientes.', actualizados: 'Ya existen y la planilla trae datos distintos.',
+                ceros: 'La planilla los trae sin saldo: se cierran y pasan al histórico.',
+                ausentes: 'Están vigentes en el aplicativo y no figuran en la planilla. Se cierran solo los marcados; los «Por revisar» siguen vigentes hasta que elijas otra clasificación.',
+                reactivar: 'Están cerrados en el aplicativo, pero la planilla los trae con saldo. Marca solo los que deban volver a la cartera.'
+            }[tab];
+            return '<div class="page-subtitle" style="margin-bottom:6px;">' + ayuda + '</div>' + filtros + '<div class="table-wrap" style="max-height:42vh;overflow:auto;"><table><thead><tr>' + C[0] + '</tr></thead><tbody>' + (filas.map(f => '<tr>' + C[1](f) + '</tr>').join('') || '<tr><td colspan="9" style="text-align:center;color:#94a3b8;padding:16px;">Sin documentos</td></tr>') + '</tbody></table></div>';
+        };
+
+        const kpis = () => {
+            const r = saldoResultante(plan), dif = Math.round(r - plan.saldoPlanilla);
+            const k = (l, v, color) => '<div class="kpi"><div class="kpi-label">' + l + '</div><div class="kpi-value" style="font-size:1rem;' + (color ? 'color:' + color + ';' : '') + '">' + v + '</div></div>';
+            return k('Saldo de la planilla', formatCLP(plan.saldoPlanilla)) + k('Saldo actual del aplicativo', formatCLP(plan.saldoActual)) + k('Saldo después de aplicar', formatCLP(r)) + k('Diferencia con la planilla', formatCLP(dif), Math.abs(dif) <= 1 ? '#16a34a' : '#b45309');
+        };
+        const marcados = () => ['nuevos', 'actualizados', 'ceros', 'ausentes', 'reactivar'].reduce((a, t) => a + plan[t].filter(x => x.sel).length, 0);
+
+        const refrescar = () => {
+            q('#cpKpis').innerHTML = kpis();
+            q('#cpTabs').innerHTML = TABS.map(t => '<button class="' + (tab === t[0] ? 'btn-primary' : 'btn-outline') + ' btn-sm cpTab" data-t="' + t[0] + '">' + t[1] + ' (' + plan[t[0]].length + ')</button>').join('');
+            q('#cpCuerpo').innerHTML = tabla();
+            q('#cpAplicar').textContent = '💾 Aplicar ' + marcados() + ' documento(s)';
+            q('#cpAplicar').disabled = !marcados();
+            host.querySelectorAll('.cpTab').forEach(b => b.addEventListener('click', () => { tab = b.dataset.t; filtro = ''; refrescar(); }));
+            host.querySelectorAll('.cpFiltro').forEach(b => b.addEventListener('click', () => { filtro = b.dataset.t; refrescar(); }));
+            const suave = () => { q('#cpKpis').innerHTML = kpis(); q('#cpAplicar').textContent = '💾 Aplicar ' + marcados() + ' documento(s)'; q('#cpAplicar').disabled = !marcados(); };
+            host.querySelectorAll('.cpSel').forEach(c => c.addEventListener('change', () => { plan[tab][+c.dataset.i].sel = c.checked; suave(); }));
+            host.querySelectorAll('.cpTipo').forEach(s => s.addEventListener('change', () => {
+                const x = plan[tab][+s.dataset.i];
+                x.tipo = s.value; x.sel = s.value !== 'revisar';
+                const pos = q('.table-wrap').scrollTop;
+                refrescar();
+                q('.table-wrap').scrollTop = pos;
+            }));
+            const todos = q('#cpTodos');
+            if (todos) {
+                const elegibles = lista().filter(x => !x.bloqueado && x.tipo !== 'revisar');
+                todos.checked = elegibles.length > 0 && elegibles.every(x => x.sel);
+                todos.addEventListener('change', () => { elegibles.forEach(x => { x.sel = todos.checked; }); refrescar(); });
+            }
+        };
+
+        const pintar = error => {
+            host.innerHTML = '<div class="modal open"><div class="modal-panel modal-panel-xl" style="max-width:1200px;width:96vw;">' +
+                '<div class="modal-header"><h3>📥 Importar y conciliar planilla · vista previa</h3><button class="modal-close" id="cpX">✕</button></div>' +
+                '<div class="modal-body">' +
+                    '<div class="filter-bar">' +
+                        '<div class="filter-field" style="flex:1;min-width:200px;"><label>Archivo</label><div style="padding:6px 0;"><b>' + escH(archivo) + '</b></div></div>' +
+                        '<div class="filter-field"><label>Hoja</label><select id="cpHoja">' + hojas.map(h => '<option value="' + escAttr(h.nombre) + '"' + (h.nombre === hoja ? ' selected' : '') + '>' + escH(h.nombre) + (h.oculta ? ' (oculta)' : '') + ' · ' + h.filas + ' filas</option>').join('') + '</select></div>' +
+                        '<div class="filter-field"><label title="Fecha con que se registran los pagos y cierres. No excluye documentos.">Fecha de los pagos</label><input type="date" id="cpFecha" value="' + escAttr(fechaCierre) + '" max="' + _hoy() + '"></div>' +
+                    '</div>' +
+                    (errSync ? '<div class="warn">⚠️ No se pudo actualizar desde la nube; se compara con lo guardado en este equipo. ' + escH(errSync) + '</div>' : '') +
+                    (error ? '<div class="warn">' + escH(error) + '</div>' : '') +
+                    (plan ? (plan.anormal ? '<div class="warn" id="cpAnormal" style="border-color:#dc2626;background:#fef2f2;color:#7f1d1d;">⚠️ <b>No figuran ' + plan.ausentes.length + ' de los ' + plan.totalActivos + ' documentos vigentes.</b> Es una cantidad inusual: revise que el archivo y la hoja estén completos antes de aplicar.</div>' : '') +
+                        (puedeCerrar ? '' : '<div class="warn">Tu usuario puede importar documentos, pero no registrar pagos: los cierres quedan deshabilitados.</div>') +
+                        '<div class="kpi-grid" id="cpKpis" style="margin:8px 0;"></div>' +
+                        '<div class="page-subtitle">' + plan.leidos + ' documento(s) leídos · último emitido el ' + escH(_cl(plan.maxFecha)) + ' · ' + plan.sinCambio + ' sin cambios · ' + plan.enHistorico + ' ya cerrados · ' + plan.omitidas + ' fila(s) de totales omitidas' + (plan.sinIdentificar ? ' · <b>' + plan.sinIdentificar + ' fila(s) sin número o RUT por ' + formatCLP(plan.saldoSinIdentificar) + ', no incluidas</b> (ver Avisos)' : '') + '</div>' +
+                        '<div id="cpTabs" style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;"></div><div id="cpCuerpo"></div>' : '') +
+                    '<div id="cpMsg" style="margin-top:8px;"></div>' +
+                '</div>' +
+                '<div class="modal-footer"><button class="btn-outline btn-sm" id="cpNo">Cancelar</button>' + (plan ? '<button class="btn-success btn-sm" id="cpAplicar"></button>' : '') + '</div></div></div>';
+            q('#cpX').addEventListener('click', () => cerrar(null));
+            q('#cpNo').addEventListener('click', () => cerrar(null));
+            q('#cpHoja').addEventListener('change', e => { hoja = e.target.value; pintar(cargarHoja()); });
+            q('#cpFecha').addEventListener('change', e => { fechaCierre = e.target.value; });
+            if (!plan) return;
+            q('#cpAplicar').addEventListener('click', ejecutar);
+            refrescar();
+        };
+
+        const ejecutar = async () => {
+            if (!fechaCierre || fechaCierre > _hoy()) { q('#cpMsg').innerHTML = '<div class="warn">Indique una fecha de pago válida, no posterior a hoy.</div>'; return; }
+            const sumar = (t, l) => l.filter(x => x.sel && x.tipo === t).reduce((a, x) => { a.n++; a.m += Math.max(0, x.ex ? _neto(x.ex) : 0); return a; }, { n: 0, m: 0 });
+            const cierres = plan.ceros.concat(plan.ausentes);
+            const pag = sumar('pago', cierres), anu = sumar('anulado', cierres);
+            const n = t => plan[t].filter(x => x.sel).length;
+            const ausSel = n('ausentes');
+            if (plan.anormal && ausSel) {
+                const a = await __X.confirmarAccionCritica({
+                    titulo: 'Cantidad inusual de documentos ausentes', entidad: plan.ausentes.length + ' de ' + plan.totalActivos + ' documentos vigentes no figuran en la planilla',
+                    consecuencias: ['Se cerrarán ' + ausSel + ' documento(s) ausentes.', 'Si el archivo está incompleto, se darán por pagadas deudas que siguen vigentes.'], textoConfirmar: 'Revisé el archivo, continuar'
+                });
+                if (!a.ok) return;
+            }
+            const pend = plan.ausentes.filter(x => x.tipo === 'revisar').length;
+            const c = await __X.confirmarAccionCritica({
+                titulo: 'Aplicar conciliación de planilla', entidad: archivo + ' · hoja ' + hoja,
+                detalles: [n('nuevos') + ' documento(s) nuevos', n('actualizados') + ' actualizados', pag.n + ' cerrados como pagados, por ' + formatCLP(pag.m), anu.n + ' cerrados como anulados o refacturados, por ' + formatCLP(anu.m)]
+                    .concat(n('reactivar') ? [n('reactivar') + ' reactivados desde el histórico'] : []).concat(pend ? [pend + ' quedan por revisar y siguen vigentes'] : []),
+                consecuencias: ['Los cierres pasan al histórico con fecha ' + _cl(fechaCierre) + ' y se pueden revertir desde ahí.', 'Quedará registrado a nombre de ' + usuario.nombre + '.'], textoConfirmar: 'Aplicar'
+            });
+            if (!c.ok) return;
+            const lote = 'CONC-' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '');
+            host.querySelectorAll('button,select,input').forEach(b => { b.disabled = true; });
+            const msg = q('#cpMsg');
+            msg.innerHTML = '<div class="info">⏳ Guardando…</div>';
+            const conNube = __X.servidorDisponible();
+            let r;
+            try { r = await aplicar(plan, { fecha: fechaCierre, usuario: usuario.nombre, lote, archivo }, (h, t) => { if (conNube) msg.innerHTML = '<div class="info">⏳ Enviando a la nube ' + h + ' de ' + t + '. No cierre esta ventana.</div>'; }); }
+            catch (e) {
+                console.error('[Conciliación] aplicar', e);
+                msg.innerHTML = '<div class="warn">❌ La aplicación se interrumpió: ' + escH((e && e.message) || e) + '. Vuelva a importar la planilla para ver qué falta.</div>';
+                ['#cpX', '#cpNo'].forEach(s => { q(s).disabled = false; });
+                N.refrescar();
+                return;
+            }
+            N.refrescar();
+            resultado(r, lote, pend);
+        };
+
+        const resultado = (r, lote, pend) => {
+            const s = r.sync, detalle = [r.pagados + ' cerrado(s) como pagados (' + formatCLP(r.montoPagado) + ')', r.anulados + ' cerrado(s) como anulados o refacturados (' + formatCLP(r.montoAnulado) + ')'];
+            if (r.reactivados) detalle.push(r.reactivados + ' reactivado(s)');
+            if (pend) detalle.push(pend + ' por revisar, siguen vigentes');
+            if (s.pendientes) detalle.push(s.pendientes + ' guardado(s) solo en este equipo; se enviarán al sincronizar');
+            if (s.conflictos.length) detalle.push(s.conflictos.length + ' no aplicado(s) porque otro equipo los modificó');
+            host.innerHTML = '<div class="modal open"><div class="modal-panel" style="max-width:640px;"><div class="modal-header"><h3>📥 Conciliación aplicada</h3></div><div class="modal-body">' +
+                '<div class="' + (s.pendientes || s.conflictos.length ? 'warn' : 'info') + '"><b>' + escH(lote) + '</b><ul style="margin:6px 0 0 18px;padding:0;"><li>' + r.nuevos + ' nuevo(s)</li><li>' + r.actualizados + ' actualizado(s)</li>' + detalle.map(d => '<li>' + escH(d) + '</li>').join('') + '</ul></div>' +
+                (s.conflictos.length ? '<div class="page-subtitle" style="margin-top:8px;">Sin aplicar: ' + escH(s.conflictos.map(d => d.factura || d.numero).join(', ')) + '. Vuelva a importar la planilla para resolverlos.</div>' : '') +
+                '<div class="page-subtitle" style="margin-top:8px;">Para deshacer cierres: Cuentas Corrientes → 📚 Histórico.</div></div>' +
+                '<div class="modal-footer"><button class="btn-success btn-sm" id="cpFin">Cerrar</button></div></div></div>';
+            q('#cpFin').addEventListener('click', () => cerrar({ cantidad: r.nuevos + r.actualizados, nuevos: r.nuevos, actualizados: r.actualizados, sinCambio: plan.sinCambio, enHistorico: plan.enHistorico, detalle }));
+        };
+
+        pintar(cargarHoja());
+    });
+}
+
+/* ---------- Reverso desde el histórico ---------- */
+
+function tieneConciliacion(d) { return (d.movimientos || []).some(_abierto); }
+function lotesConciliacion() {
+    const m = {};
+    CC.historicos().forEach(d => {
+        const a = (d.movimientos || []).filter(_abierto);
+        if (!a.length) return;
+        const l = a[a.length - 1].lote;
+        (m[l] = m[l] || { lote: l, n: 0, fecha: a[a.length - 1].fecha }).n++;
+    });
+    return Object.keys(m).map(k => m[k]).sort((a, b) => b.lote.localeCompare(a.lote));
+}
+async function revertirConciliacionCC(docs, titulo) {
+    if (!docs.length) return false;
+    if (!_puede('finanzas:revertir_movimiento')) { toast('Tu usuario no puede revertir movimientos', 'error'); return false; }
+    const u = __X.getUsuarioActual(), nombre = u ? u.nombre : '';
+    const r = await __X.confirmarAccionCritica({
+        titulo: 'Revertir conciliación', entidad: titulo,
+        consecuencias: [docs.length + ' documento(s) vuelven a la cartera con el saldo que tenían.', 'El movimiento original queda registrado como reversado, no se borra.'],
+        requiereMotivo: true, textoConfirmar: 'Revertir'
+    });
+    if (!r.ok) return false;
+    const items = docs.map(d => { const foto = _foto(d); revertirCierre(d, r.motivo, nombre); d._pendienteSync = true; return { doc: d, foto }; });
+    CC.guardar();
+    const s = await subir(items, nombre);
+    toast(docs.length - s.conflictos.length + ' documento(s) revertido(s)' + (s.pendientes ? ' · ' + s.pendientes + ' pendiente(s) de enviar a la nube' : '') + (s.conflictos.length ? ' · ' + s.conflictos.length + ' modificado(s) por otro equipo, sin revertir' : ''), s.pendientes || s.conflictos.length ? 'warn' : 'success', 7000);
+    return true;
+}
+function docsDeLote(lote) {
+    return CC.historicos().filter(d => { const a = (d.movimientos || []).filter(_abierto); return a.length && a[a.length - 1].lote === lote; });
+}
+
+__X.importarCC_Excel = conciliarPlanillaCC;
+__X.conciliarPlanillaCC = conciliarPlanillaCC;
+__X.tieneConciliacionCC = tieneConciliacion;
+__X.lotesConciliacionCC = lotesConciliacion;
+__X.docsDeLoteCC = docsDeLote;
+__X.revertirConciliacionCC = revertirConciliacionCC;
 })();
 
 window.__FIN=(window.__FIN||[]);window.__FIN.push("09a_finanzas");</script>
@@ -30186,7 +30760,7 @@ function _renderImportaciones(box) {
     </div>
     <div class="section">
         <h2>💵 Finanzas — Cuentas Corrientes</h2>
-        <div class="page-subtitle" style="margin-bottom:8px;">Archivo Excel (hoja "CTA CTE") o filas pegadas directamente.</div>
+        <div class="page-subtitle" style="margin-bottom:8px;">Archivo Excel con la planilla mensual (la hoja se detecta sola) o filas pegadas directamente. Antes de guardar verás qué es nuevo, qué cambia y qué ya no figura.</div>
         <div class="toolbar">
             <button class="btn-success btn-sm" id="impCCExcel">📂 Importar Excel</button>
             <button class="btn-outline btn-sm" id="impCCPegar">📋 Pegar filas</button>
